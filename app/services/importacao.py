@@ -947,11 +947,8 @@ def _construir(entidade: str, company_id: str, modelo, ctx: Contexto):
 
 def _mensagem(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
-        partes = []
-        for erro in exc.errors():
-            campo = ".".join(str(parte) for parte in erro.get("loc", ()) if parte != "body")
-            partes.append(f"{campo}: {erro.get('msg', 'valor inválido').removeprefix('Value error, ')}")
-        return "; ".join(partes)
+        from app.erros import em_linha
+        return em_linha(exc.errors())
     return str(exc)
 
 

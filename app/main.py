@@ -70,13 +70,9 @@ for router in (
 
 @app.exception_handler(RequestValidationError)
 async def validacao_personalizada(_request: Request, exc: RequestValidationError):
-    """Mantém os erros de validação legíveis em português."""
-    erros = []
-    for erro in exc.errors():
-        campo = ".".join(str(parte) for parte in erro.get("loc", ()) if parte != "body")
-        mensagem = erro.get("msg", "valor inválido").removeprefix("Value error, ")
-        erros.append({"campo": campo or "corpo", "mensagem": mensagem})
-    return JSONResponse(status_code=422, content={"detail": erros})
+    """Erros de validação em português claro, com o nome do campo como no ecrã (app/erros.py)."""
+    from app.erros import detalhe
+    return JSONResponse(status_code=422, content={"detail": detalhe(exc.errors())})
 
 
 @app.get("/", tags=["Sistema"], summary="Identificação do serviço")
