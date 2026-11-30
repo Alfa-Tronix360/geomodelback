@@ -91,6 +91,15 @@ TIPOS: dict[str, dict[str, Any]] = {
             {"chave": "resultado_tipico", "rotulo": "Resultado típico", "tipo": "texto"},
         ],
     },
+    "entregavel": {
+        "rotulo": "Entregáveis por fase", "id_guia": "F5-11",
+        "descricao": "Lista configurável de entregáveis de cada fase. O projecto só passa de fase quando os "
+                     "entregáveis obrigatórios estão fechados ou justificados (F5-12).",
+        "campos": [
+            {"chave": "fase", "rotulo": "Fase (código)", "tipo": "texto", "obrigatorio": True},
+            {"chave": "obrigatorio", "rotulo": "Obrigatório para passar de fase", "tipo": "booleano"},
+        ],
+    },
     "categoria": {
         "rotulo": "Categorias de recursos", "id_guia": "F2-12",
         "descricao": "Categorias por metodologia (GKZ: P3…A; JORC/SAMREC: Inferido, Indicado, Medido).",
@@ -294,10 +303,43 @@ def validar_alteracao(db: Session, company_id: str, alteracao: str | None) -> st
     raise ValueError(f"Alteração «{alteracao}» não está no catálogo de tipos de alteração")
 
 
+def validar_lista(db: Session, company_id: str, tipo: str, valor: str | None, rotulo: str) -> str | None:
+    """Valor de um formulário ligado a uma lista do catálogo: aceita o código ou o nome e devolve o nome.
+
+    Sem itens no catálogo dessa lista, o texto é aceite como está (a empresa ainda não a configurou).
+    """
+    if valor is None or not str(valor).strip():
+        return None
+    lista = itens(db, company_id, tipo)
+    if not lista:
+        return str(valor).strip()
+    alvo = str(valor).strip().lower()
+    for item in lista:
+        if alvo in (item.nome.lower(), item.codigo.lower()):
+            return item.nome
+    raise ValueError(f"«{valor}» não está no catálogo de {rotulo}")
+
+
 # ---------------------------------------------------------------- sementes por empresa
 def _m(codigo, nome, tipo_commodity, simbolo=None):
     return codigo, nome, {"tipo_commodity": tipo_commodity, **({"simbolo": simbolo} if simbolo else {})}
 
+
+# §5B.B — fases para JORC/SAMREC/NI 43-101 (coluna «equivalência aproximada»)
+FASES_JORC = [
+    ("JORC-1", "Exploração regional", {"metodologia": "JORC", "equivalencia": "Levantamento geológico regional",
+                                       "resultado_tipico": "Zonas favoráveis"}),
+    ("JORC-2", "Exploração / teste de alvos", {"metodologia": "JORC", "equivalencia": "Prospecção",
+                                               "resultado_tipico": "Anomalias testadas; Exploration Target"}),
+    ("JORC-3", "Avaliação / estudo de escopo", {"metodologia": "JORC", "equivalencia": "Avaliação",
+                                                "resultado_tipico": "Recursos Inferidos/Indicados"}),
+    ("JORC-4", "Pré-viabilidade", {"metodologia": "JORC", "equivalencia": "Exploração detalhada",
+                                   "resultado_tipico": "Indicados/Medidos; Reservas Prováveis"}),
+    ("JORC-5", "Viabilidade", {"metodologia": "JORC", "equivalencia": "Exploração detalhada",
+                               "resultado_tipico": "Medidos; Reservas Provadas/Prováveis"}),
+    ("JORC-6", "Controlo de teores / reconciliação", {"metodologia": "JORC", "equivalencia": "Exploração em produção",
+                                                      "resultado_tipico": "Reconciliação com a produção"}),
+]
 
 SEMENTES: dict[str, list[tuple[str, str, dict]]] = {
     # nomes iguais à lista usada até à Fase 1, para os projectos existentes continuarem válidos
@@ -345,6 +387,46 @@ SEMENTES: dict[str, list[tuple[str, str, dict]]] = {
         ("GKZ-5", "Exploração em produção (эксплуатационная разведка)",
          {"metodologia": "GKZ", "equivalencia": "Controlo de teores / reconciliação",
           "resultado_tipico": "Actualização de reservas e reconciliação com a produção"}),
+
+        *FASES_JORC,
+    ],
+    # F5-11 — entregáveis por fase (exemplos do guia; configuráveis no menu Catálogos)
+    "entregavel": [
+        ("GKZ-1-MAPA", "Mapa geológico regional (1:200 000 – 1:50 000)", {"fase": "GKZ-1", "obrigatorio": True}),
+        ("GKZ-1-REL", "Relatório da fase entregue", {"fase": "GKZ-1", "obrigatorio": True}),
+        ("GKZ-2-MAPA", "Mapa geológico à escala exigida (1:25 000 – 1:10 000)", {"fase": "GKZ-2", "obrigatorio": True}),
+        ("GKZ-2-ANOM", "Anomalias testadas", {"fase": "GKZ-2", "obrigatorio": True}),
+        ("GKZ-2-PROG", "Recursos prognósticos P2–P1 avaliados", {"fase": "GKZ-2", "obrigatorio": False}),
+        ("GKZ-2-REL", "Relatório da fase entregue", {"fase": "GKZ-2", "obrigatorio": True}),
+        ("GKZ-3-MALHA", "Malha de avaliação concluída", {"fase": "GKZ-3", "obrigatorio": True}),
+        ("GKZ-3-COND", "Condicionantes temporárias aprovadas", {"fase": "GKZ-3", "obrigatorio": True}),
+        ("GKZ-3-CALC", "Cálculo de reservas C2 (+C1)", {"fase": "GKZ-3", "obrigatorio": True}),
+        ("GKZ-3-REL", "Relatório da fase entregue", {"fase": "GKZ-3", "obrigatorio": True}),
+        ("GKZ-4-MALHA", "Malha de exploração detalhada concluída", {"fase": "GKZ-4", "obrigatorio": True}),
+        ("GKZ-4-COND", "Condicionantes permanentes aprovadas", {"fase": "GKZ-4", "obrigatorio": True}),
+        ("GKZ-4-COM", "Cálculo de reservas aprovado pela comissão de reservas", {"fase": "GKZ-4", "obrigatorio": True}),
+        ("GKZ-4-REL", "Relatório da fase entregue", {"fase": "GKZ-4", "obrigatorio": True}),
+        ("GKZ-5-REC", "Reconciliação com a produção", {"fase": "GKZ-5", "obrigatorio": True}),
+        ("JORC-1-MAPA", "Mapa geológico regional e zonas favoráveis", {"fase": "JORC-1", "obrigatorio": True}),
+        ("JORC-2-ALVOS", "Alvos testados", {"fase": "JORC-2", "obrigatorio": True}),
+        ("JORC-2-REL", "Relatório de resultados de exploração (Table 1, secções 1–2)", {"fase": "JORC-2", "obrigatorio": True}),
+        ("JORC-3-QAQC", "QA/QC aprovado", {"fase": "JORC-3", "obrigatorio": True}),
+        ("JORC-3-DECL", "Declaração de recursos assinada pela Pessoa Competente (Table 1, secções 1–3)",
+         {"fase": "JORC-3", "obrigatorio": True}),
+        ("JORC-4-MALHA", "Malha de sondagem para Indicado/Medido concluída", {"fase": "JORC-4", "obrigatorio": True}),
+        ("JORC-4-EST", "Estudo de pré-viabilidade entregue", {"fase": "JORC-4", "obrigatorio": True}),
+        ("JORC-5-EST", "Estudo de viabilidade entregue (Table 1, secção 4)", {"fase": "JORC-5", "obrigatorio": True}),
+        ("JORC-6-REC", "Reconciliação com a produção", {"fase": "JORC-6", "obrigatorio": True}),
+    ],
+    # F5-15 — malha por categoria e grupo de complexidade (valores de exemplo, a confirmar pela Geóloga)
+    "malha": [
+        (f"GKZ-{grupo}-{cat}", f"Grupo {grupo} — {cat}",
+         {"metodologia": "GKZ", "categoria": cat, "grupo_complexidade": grupo, "espacamento_m": esp})
+        for grupo, linhas in (("I", (("A", "50"), ("B", "100"), ("C1", "200"), ("C2", "400"))),
+                              ("II", (("B", "50"), ("C1", "100"), ("C2", "200"))),
+                              ("III", (("C1", "50"), ("C2", "100"))),
+                              ("IV", (("C2", "50"),)))
+        for cat, esp in linhas
     ],
     "categoria": [
         *[(f"GKZ-{c}", c, {"metodologia": "GKZ", "e_recurso": c not in ("P3", "P2", "P1")})
@@ -410,6 +492,7 @@ def semear_catalogos(db: Session, company_id: str) -> int:
             db.add(CatalogItem(company_id=company_id, tipo=tipo, codigo=codigo, nome=nome,
                                ordem=ordem, atributos=atributos))
             criados += 1
+    criados += _completar_fases_jorc(db, company_id, existentes)
     codigos = {c.lower() for c in db.scalars(select(Lithology.codigo).where(Lithology.company_id == company_id))}
     for codigo, nome, cor in LITOLOGIAS_DIAMANTES:
         if codigo.lower() not in codigos:
@@ -418,6 +501,25 @@ def semear_catalogos(db: Session, company_id: str) -> int:
             criados += 1
     db.flush()
     _alinhar_minerais(db, company_id)
+    return criados
+
+
+def _completar_fases_jorc(db: Session, company_id: str, existentes: set[str]) -> int:
+    """Fase 5: empresas semeadas antes só têm as fases GKZ — acrescenta as JORC se nenhuma existir."""
+    if "fase" not in existentes:
+        return 0
+    fases = itens(db, company_id, "fase", so_activos=False)
+    if any((f.atributos or {}).get("metodologia") != "GKZ" for f in fases):
+        return 0
+    codigos = {f.codigo for f in fases}
+    ordem = len(fases)
+    criados = 0
+    for codigo, nome, atributos in FASES_JORC:
+        if codigo not in codigos:
+            db.add(CatalogItem(company_id=company_id, tipo="fase", codigo=codigo, nome=nome, ordem=ordem,
+                               atributos=atributos))
+            ordem += 1
+            criados += 1
     return criados
 
 

@@ -60,14 +60,14 @@ def _obter_area(db: Session, company_id: str, project_id: str, area_id: str) -> 
     return area
 
 
-def _validar_gestor(db: Session, company_id: str, gestor_id: str | None) -> None:
+def _validar_gestor(db: Session, company_id: str, gestor_id: str | None, papel: str = "gestor") -> None:
     if not gestor_id:
         return
     utilizador = db.get(User, gestor_id)
     membro = db.scalar(select(CompanyUser).where(
         CompanyUser.company_id == company_id, CompanyUser.user_id == gestor_id))
     if utilizador is None or membro is None:
-        raise HTTPException(422, "O gestor indicado não pertence à empresa")
+        raise HTTPException(422, f"O {papel} indicado não pertence à empresa")
 
 
 @router.get("/projects", response_model=Pagina[ProjectoSaida], summary="Listar projectos")
@@ -105,6 +105,7 @@ def criar(dados: ProjectoCriar, ctx: Contexto = Depends(exige("projects", "creat
     if db.scalar(select(Project).where(Project.company_id == company_id, Project.codigo == dados.codigo)):
         raise HTTPException(409, "Já existe um projecto com este código")
     _validar_gestor(db, company_id, dados.gestor_id)
+    _validar_gestor(db, company_id, dados.geologo_id, "geólogo responsável")  # FX-P-03
     validar_geojson(dados.geometria)
     dados.mineral = _mineral(db, company_id, dados.mineral)
     dados.sistema_coordenadas = _sistema(db, company_id, dados.sistema_coordenadas)
@@ -144,6 +145,8 @@ def actualizar(project_id: str, dados: ProjectoActualizar,
             raise HTTPException(409, "Já existe um projecto com este código")
     if "gestor_id" in alteracoes:
         _validar_gestor(db, company_id, alteracoes["gestor_id"])
+    if "geologo_id" in alteracoes:
+        _validar_gestor(db, company_id, alteracoes["geologo_id"], "geólogo responsável")  # FX-P-03
     if "geometria" in alteracoes:
         validar_geojson(alteracoes["geometria"])
     if "sistema_coordenadas" in alteracoes:

@@ -241,6 +241,8 @@ def _criar_demo(db, empresa: Company) -> None:
         metadados={"vertices": 152340, "faces": 304680},
     ))
 
+    from datetime import datetime, timezone
+    pessoa_competente = {"nome": "Ana Domingos", "organismo": "SACNASP", "numero_membro": "400123/15"}
     volume, densidade, corte, teor = 1_000_000.0, 2.7, 0.5, 1.2
     tonelagem, metal = calcular_estimativa(volume, densidade, teor, "%")  # metal = t × teor médio
     db.add(ResourceEstimate(
@@ -250,6 +252,36 @@ def _criar_demo(db, empresa: Company) -> None:
         volume_m3=volume, tonelagem=tonelagem, metal_contido=metal,
         parametros={"blocos": 12000, "dimensao_bloco_m": [10, 10, 5]},
         versao=1, criado_por=geologo.id, validado_por=gestor.id,
+        # Fase 5: classificação GKZ com dupla apresentação JORC
+        dominio="Domínio mineralizado principal", data_referencia=date.today(),
+        metodologia="GKZ", categoria="C2", metodologia_secundaria="JORC", categoria_secundaria="Inferido",
+        classificacao_por=gestor.id, classificacao_em=datetime.now(timezone.utc),
+        classificacao_justificacao="Malha de avaliação; correspondência C2 → Inferido confirmada pela PC",
+        pessoa_competente=pessoa_competente, edicao_codigo="JORC2012",
+    ))
+    # Fase 5: metodologia, fase e entregáveis dos projectos de demonstração
+    from app.services.metodologias import entregaveis_da_fase
+    projeto_cobre.metodologia, projeto_cobre.metodologia_secundaria = "GKZ", "JORC"
+    projeto_cobre.grupo_complexidade, projeto_cobre.edicao_codigo = "II", "JORC2012"
+    projeto_cobre.pessoa_competente = pessoa_competente
+    projeto_cobre.condicionantes = {"TC": 0.3, "TMI": 0.5, "EMIN": 2.0}
+    projeto_cobre.fase_codigo = "GKZ-3"
+    projeto_cobre.entregaveis = entregaveis_da_fase(db, empresa.id, "GKZ-3")
+    projeto_diamante.metodologia, projeto_diamante.edicao_codigo = "SAMREC", "SAMREC2016"
+    projeto_diamante.pessoa_competente = pessoa_competente
+    projeto_diamante.fase_codigo = "JORC-2"
+    projeto_diamante.entregaveis = entregaveis_da_fase(db, empresa.id, "JORC-2")
+    # F5-06: exemplo de verificação da Geóloga
+    alvo = db.scalar(select(Target).where(Target.codigo == "Luax075", Target.company_id == empresa.id))
+    db.add(ResourceEstimate(
+        company_id=empresa.id, project_id=projeto_diamante.id, target_id=alvo.id if alvo else None,
+        nome="Luax075 — fácies TKB", metodo="manual", commodity="Diamante", unidade_teor="ct/100t",
+        volume_m3=1_000_000, densidade=2.4, teor_medio=25, tonelagem=2_400_000, metal_contido=600_000,
+        corte_inferior_mm=1.0, valor_usd_ct=150, dominio="TKB", data_referencia=date.today(),
+        metodologia="SAMREC", categoria="Inferido", edicao_codigo="SAMREC2016", pessoa_competente=pessoa_competente,
+        classificacao_por=gestor.id, classificacao_em=datetime.now(timezone.utc),
+        classificacao_justificacao="Amostragem volumétrica limitada a um poço; malha insuficiente para Indicado",
+        estado="rascunho", versao=1, criado_por=geologo.id,
     ))
     db.flush()
 

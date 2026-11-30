@@ -346,6 +346,10 @@ def decidir(dados: DecisaoLote, ctx: Contexto = Depends(exige("assays", "validat
         raise HTTPException(404, "Lote não encontrado no projecto")
     if dados.estado == "aprovado" and lotes[dados.lote]["falhas"] and not (dados.comentario or "").strip():
         raise HTTPException(422, "O lote tem falhas: para o aprovar escreva a justificação no comentário")
+    if dados.estado == "aprovado" and not lotes[dados.lote]["controlos"] and not (dados.comentario or "").strip():
+        # ex.: lotes de amostras volumétricas (diamantes), cujo controlo não passa por padrões/brancos/duplicados
+        raise HTTPException(422, "O lote não tem padrões, brancos nem duplicados: para o aprovar descreva no "
+                                 "comentário o controlo feito (F5-17)")
     decisao = db.scalar(select(QaqcBatch).where(QaqcBatch.company_id == company_id,
                                                QaqcBatch.project_id == dados.project_id, QaqcBatch.lote == dados.lote))
     antes = serializar(decisao) if decisao else None

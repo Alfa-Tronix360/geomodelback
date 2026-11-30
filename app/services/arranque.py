@@ -20,14 +20,48 @@ log = logging.getLogger("geomodel.arranque")
 # Colunas acrescentadas depois do esquema inicial. Com AUTO_CRIAR_TABELAS o create_all não altera
 # tabelas existentes, por isso são acrescentadas aqui (a migração Alembic equivalente também existe).
 COLUNAS_NOVAS: dict[str, dict[str, str]] = {
-    "resource_estimates": {"teor_medio": "FLOAT"},  # F1-01
+    "resource_estimates": {
+        "teor_medio": "FLOAT",  # F1-01
+        # Fase 5 (F5-01 a F5-05, F5-14, F5-16, F5-18)
+        "dominio": "VARCHAR(120)", "target_id": "VARCHAR(36) REFERENCES targets(id) ON DELETE SET NULL",
+        "data_referencia": "DATE", "metodologia": "VARCHAR(20)", "edicao_codigo": "VARCHAR(40)",
+        "categoria": "VARCHAR(40)", "metodologia_secundaria": "VARCHAR(20)", "categoria_secundaria": "VARCHAR(40)",
+        "classificacao_por": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
+        "classificacao_em": "TIMESTAMP", "classificacao_justificacao": "TEXT", "pessoa_competente": "JSON",
+        "corte_inferior_mm": "FLOAT", "valor_usd_ct": "FLOAT", "criterios": "JSON", "table1": "JSON",
+    },
     "assay_results": {"abaixo_ld": "BOOLEAN NOT NULL DEFAULT FALSE"},  # F4-10
     # F3-01 / F3-02 / F3-04 / F3-05
-    "projects": {"sistema_coordenadas": "VARCHAR(40)", "tipo_commodity": "VARCHAR(20)"},
+    "projects": {
+        "sistema_coordenadas": "VARCHAR(40)", "tipo_commodity": "VARCHAR(20)",
+        # Fase 5 (F5-07 a F5-13, F5-15)
+        "metodologia": "VARCHAR(20)", "metodologia_secundaria": "VARCHAR(20)", "grupo_complexidade": "VARCHAR(4)",
+        "edicao_codigo": "VARCHAR(40)", "pessoa_competente": "JSON", "fase_codigo": "VARCHAR(40)",
+        "entregaveis": "JSON", "condicionantes": "JSON",
+        # FX-P-02 a FX-P-04
+        "titular": "VARCHAR(160)", "titulo_numero": "VARCHAR(80)", "titulo_validade": "DATE",
+        "titulo_entidade": "VARCHAR(120)", "geologo_id": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
+        "orcamento_usd": "FLOAT", "metros_planeados": "FLOAT",
+    },
     "drill_holes": {
         "sistema_coordenadas": "VARCHAR(40)",
         "metodo_levantamento": "VARCHAR(30)",
         "target_id": "VARCHAR(36) REFERENCES targets(id) ON DELETE SET NULL",
+        # FX-S-01, FX-S-02, F6-02
+        "diametro": "VARCHAR(20)", "empreiteiro": "VARCHAR(120)", "motivo_abandono": "TEXT", "custo_usd": "FLOAT",
+    },
+    # FX-I-01 a FX-I-03
+    "drill_intervals": {
+        "zona_mineralizada": "BOOLEAN", "dominio": "VARCHAR(120)", "cor": "VARCHAR(60)",
+        "granulometria": "VARCHAR(60)", "grau_alteracao": "VARCHAR(20)", "xenolitos_pct": "FLOAT",
+        "xenolitos_tipo": "VARCHAR(160)", "indicadores_visiveis": "BOOLEAN", "indicadores_quais": "VARCHAR(160)",
+        "contacto": "VARCHAR(30)",
+    },
+    # F6-15 / F6-16
+    "model_versions": {"software_origem": "VARCHAR(30)"},
+    "geological_domains": {
+        "volume_m3": "FLOAT", "validado_por": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
+        "validado_em": "TIMESTAMP",
     },
     "samples": {
         "target_id": "VARCHAR(36) REFERENCES targets(id) ON DELETE SET NULL",

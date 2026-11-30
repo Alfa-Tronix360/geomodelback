@@ -13,7 +13,7 @@ from app.services.auditoria import ip_do_pedido, ip_pedido
 from app.services import estados  # noqa: F401  (estados automáticos de furos e projectos)
 from app.routers import (
     assays, audit, auth, catalogs, cena3d, companies, diamantes, lavaria, dashboard, drill_holes, importacao, laboratories,
-    models3d, notificacoes, projects, resources, samples, targets, users,
+    metodologia, models3d, notificacoes, projects, relatorios, resources, samples, targets, users,
 )
 
 settings = get_settings()
@@ -62,7 +62,8 @@ for router in (
     auth.router, companies.router, users.router, projects.router, drill_holes.router,
     samples.router, laboratories.router, assays.router, models3d.router, resources.router,
     dashboard.router, audit.router, importacao.router, cena3d.router, notificacoes.router,
-    catalogs.router, targets.router, lavaria.router, diamantes.router,
+    catalogs.router, targets.router, lavaria.router, diamantes.router, metodologia.router,
+    relatorios.router,
 ):
     app.include_router(router)
 

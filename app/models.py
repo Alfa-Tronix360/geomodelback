@@ -19,6 +19,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 
+DIAS_ALERTA_TITULO = 90  # FX-P-02
+
 
 def novo_id() -> str:
     return str(uuid.uuid4())
@@ -144,6 +146,37 @@ class Project(CriacaoMixin, EliminacaoMixin, Base):
     data_inicio: Mapped[date | None] = mapped_column(Date)
     data_fim: Mapped[date | None] = mapped_column(Date)
     gestor_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
+    # Fase 5 (§5B.A/B): metodologia como camada escolhida por projecto
+    metodologia: Mapped[str | None] = mapped_column(String(20))  # F5-07: GKZ, JORC, SAMREC, NI 43-101
+    metodologia_secundaria: Mapped[str | None] = mapped_column(String(20))  # F5-08: dupla apresentação
+    grupo_complexidade: Mapped[str | None] = mapped_column(String(4))  # F5-09: I a IV (russa)
+    edicao_codigo: Mapped[str | None] = mapped_column(String(40))  # F5-10 / F2-13: código do catálogo
+    pessoa_competente: Mapped[dict | None] = mapped_column(JSON)  # F5-10: nome, organismo, numero_membro
+    fase_codigo: Mapped[str | None] = mapped_column(String(40))  # F5-13: fase actual (catálogo «fase»)
+    entregaveis: Mapped[list | None] = mapped_column(JSON)  # F5-11: entregáveis da fase actual
+    condicionantes: Mapped[dict | None] = mapped_column(JSON)  # F5-15: {código do catálogo: valor}
+    # FX-P-02: título mineiro (titular, número, validade com alerta de expiração, entidade emissora)
+    titular: Mapped[str | None] = mapped_column(String(160))
+    titulo_numero: Mapped[str | None] = mapped_column(String(80))
+    titulo_validade: Mapped[date | None] = mapped_column(Date)
+    titulo_entidade: Mapped[str | None] = mapped_column(String(120))
+    # FX-P-03: geólogo responsável (o gestor é gestor_id)
+    geologo_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
+    # FX-P-04: orçamento e metros planeados (os executados vêm dos furos)
+    orcamento_usd: Mapped[float | None] = mapped_column(Float)
+    metros_planeados: Mapped[float | None] = mapped_column(Float)
+
+    @property
+    def titulo_alerta(self) -> str | None:
+        """FX-P-02: alerta de expiração do título (expirado ou a menos de 90 dias)."""
+        if self.titulo_validade is None:
+            return None
+        dias = (self.titulo_validade - date.today()).days
+        if dias < 0:
+            return f"Título expirado há {-dias} dia(s)"
+        if dias <= DIAS_ALERTA_TITULO:
+            return f"Título expira dentro de {dias} dia(s)"
+        return None
 
 
 class ProjectArea(CriacaoMixin, Base):
@@ -233,6 +266,13 @@ class DrillHole(CriacaoMixin, EliminacaoMixin, Base):
     metodo_levantamento: Mapped[str | None] = mapped_column(String(30))
     # F3-05: alvo / anomalia que o furo testa
     target_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("targets.id", ondelete="SET NULL"))
+    # FX-S-01: diâmetro (HQ/NQ/PQ ou mm), empreiteiro (catálogo) separado da sonda
+    diametro: Mapped[str | None] = mapped_column(String(20))
+    empreiteiro: Mapped[str | None] = mapped_column(String(120))
+    # FX-S-02: motivo de abandono
+    motivo_abandono: Mapped[str | None] = mapped_column(Text)
+    # F6-02: custo do furo (relatório mensal de sondagens)
+    custo_usd: Mapped[float | None] = mapped_column(Float)
 
     @property
     def avisos(self) -> list[str]:
@@ -240,8 +280,12 @@ class DrillHole(CriacaoMixin, EliminacaoMixin, Base):
         if self.profundidade_final is not None and self.profundidade_prevista is not None \
                 and self.profundidade_final > self.profundidade_prevista:
             excesso = round(self.profundidade_final - self.profundidade_prevista, 2)
-            return [f"Profundidade final excede a prevista em {excesso:g} m (furo aprofundado)"]
-        return []
+            avisos = [f"Profundidade final excede a prevista em {excesso:g} m (furo aprofundado)"]
+        else:
+            avisos = []
+        if self.estado == "abandonado" and not (self.motivo_abandono or "").strip():
+            avisos.append("Furo abandonado sem motivo de abandono (FX-S-02)")
+        return avisos
 
 
 class DrillSurvey(CriacaoMixin, Base):
@@ -274,6 +318,18 @@ class DrillInterval(CriacaoMixin, Base):
     descricao: Mapped[str | None] = mapped_column(Text)
     recuperacao_pct: Mapped[float | None] = mapped_column(Float)
     rqd_pct: Mapped[float | None] = mapped_column(Float)
+    # FX-I-01: zona mineralizada é um campo próprio, não uma litologia
+    zona_mineralizada: Mapped[bool | None] = mapped_column(Boolean)
+    dominio: Mapped[str | None] = mapped_column(String(120))
+    # FX-I-02 / FX-I-03
+    cor: Mapped[str | None] = mapped_column(String(60))
+    granulometria: Mapped[str | None] = mapped_column(String(60))
+    grau_alteracao: Mapped[str | None] = mapped_column(String(20))
+    xenolitos_pct: Mapped[float | None] = mapped_column(Float)
+    xenolitos_tipo: Mapped[str | None] = mapped_column(String(160))
+    indicadores_visiveis: Mapped[bool | None] = mapped_column(Boolean)
+    indicadores_quais: Mapped[str | None] = mapped_column(String(160))
+    contacto: Mapped[str | None] = mapped_column(String(30))  # topo_kimberlito, base_cobertura
 
 
 # ---------------------------------------------------------------- 13-15. amostras, laboratórios e resultados
@@ -501,6 +557,10 @@ class GeologicalDomain(CriacaoMixin, Base):
     descricao: Mapped[str | None] = mapped_column(Text)
     cor: Mapped[str | None] = mapped_column(String(20))
     lithology_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("lithologies.id", ondelete="SET NULL"))
+    # F6-16: volume por domínio e quem validou / quando
+    volume_m3: Mapped[float | None] = mapped_column(Float)
+    validado_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
+    validado_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ModelVersion(CriacaoMixin, Base):
@@ -520,10 +580,36 @@ class ModelVersion(CriacaoMixin, Base):
     ficheiro_chave: Mapped[str | None] = mapped_column(String(255))
     ficheiro_url: Mapped[str | None] = mapped_column(String(500))
     formato: Mapped[str | None] = mapped_column(String(20))
+    # F6-15: software de origem (Leapfrog, Micromine, Surpac, Datamine)
+    software_origem: Mapped[str | None] = mapped_column(String(30))
     metadados: Mapped[dict | None] = mapped_column(JSON)
     criado_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
     validado_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
     validado_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelMesh(CriacaoMixin, Base):
+    """F6-14: sólido ou superfície de uma versão do modelo, para o visualizador 3D (sobre os furos).
+
+    A malha vem de um ficheiro OBJ ou DXF (3DFACE) carregado na versão; fica guardada já lida
+    (vértices nas coordenadas do projecto e faces em triângulos) para não depender de disco.
+    """
+    __tablename__ = "model_meshes"
+    __table_args__ = (Index("ix_model_meshes_company_version", "company_id", "version_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=novo_id)
+    company_id: Mapped[str] = mapped_column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(36), ForeignKey("geological_models.id", ondelete="CASCADE"), nullable=False)
+    version_id: Mapped[str] = mapped_column(String(36), ForeignKey("model_versions.id", ondelete="CASCADE"), nullable=False)
+    domain_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("geological_domains.id", ondelete="SET NULL"))
+    nome: Mapped[str] = mapped_column(String(160), nullable=False)
+    tipo: Mapped[str] = mapped_column(String(20), default="solido", nullable=False)  # solido / superficie
+    ficheiro: Mapped[str | None] = mapped_column(String(255))
+    formato: Mapped[str | None] = mapped_column(String(10))
+    vertices: Mapped[list] = mapped_column(JSON, nullable=False)  # [x, y, z, x, y, z, ...]
+    faces: Mapped[list] = mapped_column(JSON, nullable=False)  # [i, j, k, ...] (triângulos)
+    volume_m3: Mapped[float | None] = mapped_column(Float)  # só em sólidos fechados
+    cor: Mapped[str | None] = mapped_column(String(20))
 
 
 # ---------------------------------------------------------------- 19. estimativa de recursos
@@ -555,6 +641,50 @@ class ResourceEstimate(CriacaoMixin, Base):
     criado_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
     validado_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
     validado_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Fase 5 — F5-01/F5-02: classificação, norma de reporte, domínio, data de referência, pessoa competente
+    dominio: Mapped[str | None] = mapped_column(String(120))
+    target_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("targets.id", ondelete="SET NULL"))
+    data_referencia: Mapped[date | None] = mapped_column(Date)
+    metodologia: Mapped[str | None] = mapped_column(String(20))
+    edicao_codigo: Mapped[str | None] = mapped_column(String(40))
+    categoria: Mapped[str | None] = mapped_column(String(40))
+    metodologia_secundaria: Mapped[str | None] = mapped_column(String(20))
+    categoria_secundaria: Mapped[str | None] = mapped_column(String(40))
+    # F5-14: quem atribuiu a categoria, quando e com que justificação
+    classificacao_por: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
+    classificacao_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    classificacao_justificacao: Mapped[str | None] = mapped_column(Text)
+    pessoa_competente: Mapped[dict | None] = mapped_column(JSON)
+    # F5-03 / F5-05: diamantes
+    corte_inferior_mm: Mapped[float | None] = mapped_column(Float)
+    valor_usd_ct: Mapped[float | None] = mapped_column(Float)
+    # F5-16: critérios JORC/SAMREC; F5-18: avaliação da Table 1 ({norma: {critério: {estado, comentario}}})
+    criterios: Mapped[dict | None] = mapped_column(JSON)
+    table1: Mapped[dict | None] = mapped_column(JSON)
+
+    @property
+    def quilates(self) -> float | None:
+        """F5-03: quilates contidos (o metal contido de uma estimativa em ct/100 t ou ct/t)."""
+        return self.metal_contido if self.unidade_metal == "ct" else None
+
+    @property
+    def teor_ct_t(self) -> float | None:
+        u = (self.unidade_teor or "").replace(" ", "").lower()
+        if self.teor_medio is None:
+            return None
+        return self.teor_medio / 100 if u == "ct/100t" else self.teor_medio if u == "ct/t" else None
+
+    @property
+    def valor_usd_t(self) -> float | None:
+        """F5-05: valor in situ por tonelada = ct/t × USD/ct."""
+        ct_t = self.teor_ct_t
+        return round(ct_t * self.valor_usd_ct, 4) if ct_t is not None and self.valor_usd_ct is not None else None
+
+    @property
+    def valor_usd_total(self) -> float | None:
+        """F5-05: valor in situ total = quilates × USD/ct."""
+        q = self.quilates
+        return round(q * self.valor_usd_ct, 2) if q is not None and self.valor_usd_ct is not None else None
 
     @property
     def unidade_metal(self) -> str | None:
@@ -566,6 +696,8 @@ class ResourceEstimate(CriacaoMixin, Base):
     def avisos(self) -> list[str]:
         from app.services.geo import avisos_estimativa
         avisos = avisos_estimativa(self.densidade)
+        if self.unidade_metal == "ct" and self.densidade and not 1.8 <= self.densidade <= 3.2:
+            avisos.append(f"Densidade {self.densidade:g} t/m³ fora de 1,8–3,2 t/m³ (diamantes, F5-05)")
         if self.teor_medio is None and self.metal_contido:
             avisos.append("Metal contido calculado com o teor de corte (regra antiga). "
                           "Indique o teor médio para o recalcular.")
@@ -615,6 +747,24 @@ class CatalogItem(CriacaoMixin, Base):
     ordem: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     activo: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     atributos: Mapped[dict | None] = mapped_column(JSON)
+
+
+# ---------------------------------------------------------------- 23. registo das importações (F6-12)
+class ImportLog(Base):
+    """F6-12: registo de cada importação gravada (ou recusada por erros), com o relatório de erros."""
+    __tablename__ = "import_logs"
+    __table_args__ = (Index("ix_import_logs_company_criado", "company_id", "criado_em"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=novo_id)
+    company_id: Mapped[str] = mapped_column(String(36), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"))
+    entidade: Mapped[str] = mapped_column(String(40), nullable=False)
+    ficheiro: Mapped[str] = mapped_column(String(255), nullable=False)
+    estado: Mapped[str] = mapped_column(String(20), nullable=False)  # importado / com_erros / falhou
+    linhas: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    criados: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    erros: Mapped[list | None] = mapped_column(JSON)  # [{"linha": n, "mensagem": "..."}]
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora, nullable=False)
 
 
 # ---------------------------------------------------------------- 21. notificações (sino)

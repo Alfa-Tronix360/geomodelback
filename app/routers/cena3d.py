@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import Contexto, exige, exigir_empresa
-from app.models import AssayResult, DrillHole, DrillInterval, DrillSurvey, Lithology, Project, Sample
+from app.models import (
+    AssayResult, DrillHole, DrillInterval, DrillSurvey, GeologicalDomain, GeologicalModel, Lithology, ModelMesh,
+    ModelVersion, Project, Sample,
+)
 from app.schemas import PontoTrajectoria
 from app.services.geo import _passo, trajectoria
 
@@ -52,11 +55,25 @@ class ParametroCena(BaseModel):
     maximo: float
 
 
+class SolidoCena(BaseModel):
+    """F6-14: sólido ou superfície do modelo, nas coordenadas do projecto (como os furos)."""
+    id: str
+    nome: str
+    tipo: str
+    cor: str | None = None
+    dominio: str | None = None
+    volume_m3: float | None = None
+    vertices: list[float]
+    faces: list[int]
+
+
 class CenaProjecto(BaseModel):
     project_id: str
     furos: list[FuroCena]
     sem_coordenadas: list[str]
     parametros: list[ParametroCena]
+    solidos: list[SolidoCena] = []
+    modelo_versao: int | None = None
 
 
 def _profundidade(furo: DrillHole, comprimento: float, intervalos: list[DrillInterval],
@@ -91,8 +108,9 @@ def _estender(pontos: list[PontoTrajectoria], furo: DrillHole, ate: float) -> li
 
 @router.get("/projects/{project_id}/scene-3d", response_model=CenaProjecto,
             summary="Dados para a visualização 3D do projecto")
-def cena_projecto(project_id: str, ctx: Contexto = Depends(exige("drill_holes", "view")),
-                  db: Session = Depends(get_db)):
+def cena_projecto(project_id: str, model_id: str | None = None, version_id: str | None = None,
+                  ctx: Contexto = Depends(exige("drill_holes", "view")), db: Session = Depends(get_db)):
+    """Com ``model_id`` junta os sólidos/superfícies da versão actual do modelo (ou de ``version_id``) — F6-14."""
     company_id = exigir_empresa(ctx)
     projecto = db.get(Project, project_id)
     if projecto is None or projecto.company_id != company_id or projecto.eliminado_em is not None:
@@ -162,5 +180,29 @@ def cena_projecto(project_id: str, ctx: Contexto = Depends(exige("drill_holes", 
 
     parametros = [ParametroCena(parametro=p, unidade=unidades.get(p, ""), minimo=min(v), maximo=max(v))
                   for p, v in sorted(gamas.items())]
+    solidos, numero_versao = _solidos(db, company_id, project_id, model_id, version_id)
     return CenaProjecto(project_id=project_id, furos=saida, sem_coordenadas=sem_coordenadas,
-                        parametros=parametros)
+                        parametros=parametros, solidos=solidos, modelo_versao=numero_versao)
+
+
+def _solidos(db: Session, company_id: str, project_id: str, model_id: str | None,
+             version_id: str | None) -> tuple[list[SolidoCena], int | None]:
+    if not model_id:
+        return [], None
+    modelo = db.get(GeologicalModel, model_id)
+    if modelo is None or modelo.company_id != company_id or modelo.project_id != project_id \
+            or modelo.eliminado_em is not None:
+        raise HTTPException(404, "Modelo geológico não encontrado neste projecto")
+    consulta = select(ModelVersion).where(ModelVersion.model_id == modelo.id)
+    versao = db.scalar(consulta.where(ModelVersion.id == version_id)) if version_id else \
+        db.scalar(consulta.where(ModelVersion.numero_versao == modelo.versao_actual))
+    if versao is None:
+        return [], None
+    dominios = {d.id: d for d in db.scalars(select(GeologicalDomain).where(GeologicalDomain.model_id == modelo.id))}
+    solidos = [SolidoCena(id=m.id, nome=m.nome, tipo=m.tipo, cor=m.cor or (dominios[m.domain_id].cor
+                                                                          if m.domain_id in dominios else None),
+                          dominio=dominios[m.domain_id].codigo if m.domain_id in dominios else None,
+                          volume_m3=m.volume_m3, vertices=m.vertices, faces=m.faces)
+               for m in db.scalars(select(ModelMesh).where(ModelMesh.version_id == versao.id)
+                                   .order_by(ModelMesh.criado_em))]
+    return solidos, versao.numero_versao

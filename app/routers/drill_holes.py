@@ -16,10 +16,10 @@ from app.schemas import (
     IntervaloSaida, Pagina, SurveyCriar, SurveySaida, TrajectoriaSaida,
 )
 from app.services.auditoria import auditar, serializar
-from app.services.catalogos import validar_alteracao
+from app.services.catalogos import validar_alteracao, validar_lista
 from app.services.geo import trajectoria
 from app.services.codigos import proximo_codigo_furo
-from app.services import localizacao
+from app.services import localizacao, logging_furo
 
 router = APIRouter(prefix="/drill-holes", tags=["Sondagens"])
 
@@ -110,6 +110,14 @@ def _alteracao(db: Session, company_id: str, alteracao: str | None) -> str | Non
         raise HTTPException(422, str(exc))
 
 
+def _empreiteiro(db: Session, company_id: str, valor: str | None) -> str | None:
+    """FX-S-01: empreiteiro e sonda em campos separados; o empreiteiro vem do catálogo (F2-09)."""
+    try:
+        return validar_lista(db, company_id, "empreiteiro", valor, "empreiteiros")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 def _validar_litologia(db: Session, company_id: str, lithology_id: str | None) -> None:
     if not lithology_id:
         return
@@ -158,6 +166,7 @@ def criar(dados: FuroCriar, ctx: Contexto = Depends(exige("drill_holes", "create
     valores = dados.model_dump()
     _localizar(db, company_id, valores)
     valores["target_id"] = _alvo(db, company_id, dados.project_id, valores.get("target_id"))
+    valores["empreiteiro"] = _empreiteiro(db, company_id, valores.get("empreiteiro"))
     furo = DrillHole(company_id=company_id, **valores)
     db.add(furo)
     db.flush()
@@ -179,6 +188,8 @@ def _detalhe(db: Session, furo: DrillHole) -> FuroDetalhe:
         DrillInterval.drill_hole_id == furo.id)) or 0
     saida.num_amostras = db.scalar(select(func.count()).select_from(Sample).where(
         Sample.drill_hole_id == furo.id)) or 0
+    for campo, valor in logging_furo.calcular(db, furo.id).items():  # FX-I-04
+        setattr(saida, campo, valor)
     return saida
 
 
@@ -230,6 +241,8 @@ def actualizar(hole_id: str, dados: FuroActualizar,
         alteracoes.update(loc)
     if "target_id" in alteracoes:
         alteracoes["target_id"] = _alvo(db, company_id, furo.project_id, alteracoes["target_id"])
+    if "empreiteiro" in alteracoes and (alteracoes["empreiteiro"] or "") != (furo.empreiteiro or ""):
+        alteracoes["empreiteiro"] = _empreiteiro(db, company_id, alteracoes["empreiteiro"])
     antes = serializar(furo)
     for campo, valor in alteracoes.items():
         setattr(furo, campo, valor)

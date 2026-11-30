@@ -10,10 +10,16 @@ com as mesmas regras:
 """
 from __future__ import annotations
 
+from collections import defaultdict
+from datetime import date
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import AssayResult, DrillHole, GeologicalModel, Project, ResourceEstimate, Sample, Target
+from app.models import (
+    AssayResult, DiamondResult, DrillHole, GeologicalModel, PlantProcessing, Project, QaqcBatch, ResourceEstimate,
+    Sample, Target,
+)
 from app.services.geo import unidade_metal
 
 ESTADOS_VALIDADOS = ("validado", "aprovado")
@@ -120,9 +126,150 @@ def indicadores(db: Session, company_id: str, project_id: str | None = None) -> 
         "por_estado_sondagem": estados_furo,
         "por_estado_alvo": estados_alvo,
         "funil_alvos": funil,
+        # Fase 5: recursos por classe (estimativas não rejeitadas)
+        "recursos_por_categoria": _por_categoria(estimativas),
+        # FX-D-02 a FX-D-07, FX-P-04
+        **operacionais(db, company_id, project_id),
         "por_mineral": [
             {"mineral": mineral or "não especificado", "projectos": int(total),
              "area_km2": round(float(area_mineral or 0), 2)}
             for mineral, total, area_mineral in minerais
         ],
     }
+
+
+def _mes(d: date) -> str:
+    return f"{d.year}-{d.month:02d}"
+
+
+def operacionais(db: Session, company_id: str, project_id: str | None = None, hoje: date | None = None) -> dict:
+    """KPI úteis do Dashboard (FX-D-02/03), camada diamantes (FX-D-05 a FX-D-07) e plano vs executado (FX-P-04).
+
+    Os metros de um furo contam no mês em que é concluído (data de fim), como no relatório mensal (F6-02).
+    """
+    from app.services import diamantes as dia
+    from app.services.amostras import TIPOS_BULK
+
+    hoje = hoje or date.today()
+    inicio_mes = hoje.replace(day=1)
+    furos = list(db.scalars(select(DrillHole).where(
+        DrillHole.company_id == company_id, DrillHole.eliminado_em.is_(None),
+        *([DrillHole.project_id == project_id] if project_id else []))))
+
+    # FX-D-02: metros no mês vs plano; furos em curso
+    concluidos_mes = [f for f in furos if f.data_fim and f.data_fim >= inicio_mes and f.data_fim <= hoje]
+    iniciados_mes = [f for f in furos if f.data_inicio and inicio_mes <= f.data_inicio <= hoje]
+    metros_mes = sum(f.profundidade_final or 0 for f in concluidos_mes)
+    plano_mes = sum(f.profundidade_prevista or 0 for f in iniciados_mes)
+
+    # FX-D-03: metros por mês (12 meses) e por sonda
+    meses = []
+    ano, mes = hoje.year, hoje.month
+    for _ in range(12):
+        meses.append(f"{ano}-{mes:02d}")
+        ano, mes = (ano, mes - 1) if mes > 1 else (ano - 1, 12)
+    meses.reverse()
+    por_mes = {m: 0.0 for m in meses}
+    por_sonda: dict[str, float] = defaultdict(float)
+    for f in furos:
+        if f.data_fim and f.profundidade_final:
+            chave = _mes(f.data_fim)
+            if chave in por_mes:
+                por_mes[chave] += f.profundidade_final
+                por_sonda[f.sonda or "(sem sonda)"] += f.profundidade_final
+
+    # FX-D-02: amostras pendentes no laboratório e há quantos dias (turnaround)
+    amostras = list(db.scalars(select(Sample).where(
+        Sample.company_id == company_id, Sample.eliminado_em.is_(None),
+        *([Sample.project_id == project_id] if project_id else []))))
+    pendentes = [a for a in amostras if a.estado in ("enviada", "recebida")]
+    dias = [(hoje - (a.data_envio or a.criado_em.date())).days for a in pendentes]
+
+    # FX-D-02: taxa de falhas QA/QC (lotes rejeitados ÷ lotes decididos)
+    lotes = list(db.scalars(select(QaqcBatch).where(
+        QaqcBatch.company_id == company_id, *([QaqcBatch.project_id == project_id] if project_id else []))))
+    decididos = [l for l in lotes if l.estado in ("aprovado", "rejeitado")]
+    rejeitados = sum(1 for l in decididos if l.estado == "rejeitado")
+
+    # FX-D-05: amostras volumétricas, massa tratada e pendentes na lavaria
+    bulk = [a for a in amostras if a.tipo in TIPOS_BULK]
+    ids_bulk = [a.id for a in bulk]
+    processamentos = list(db.scalars(select(PlantProcessing).where(PlantProcessing.sample_id.in_(ids_bulk)))) \
+        if ids_bulk else []
+    com_processamento = {p.sample_id for p in processamentos}
+
+    # FX-D-06 / FX-D-07: quilates e teor médio por alvo; distribuição por peneira
+    alvos = {t.id: t.codigo for t in db.scalars(select(Target).where(Target.company_id == company_id))}
+    por_alvo: dict[tuple, dict] = defaultdict(lambda: {"ct": 0.0, "pedras": 0, "massa_t": 0.0, "amostras": 0})
+    dtc: dict[str, dict] = defaultdict(lambda: {"pedras": 0, "ct": 0.0})
+    ids_amostras = {a.id: a for a in amostras}
+    if ids_amostras:
+        for r in db.scalars(select(DiamondResult).where(DiamondResult.sample_id.in_(list(ids_amostras)))):
+            t = dia.teores(db, r)
+            a = ids_amostras[r.sample_id]
+            g = por_alvo[(alvos.get(a.target_id) or "(sem alvo)", t["corte_inferior_mm"])]
+            g["ct"] += r.peso_total_ct
+            g["pedras"] += r.numero_pedras
+            g["amostras"] += 1
+            if t["teor_ct_t"] is not None:
+                g["massa_t"] += t["massa_tratada_t"] or 0
+            for classe, v in (r.distribuicao or {}).items():
+                dtc[classe]["pedras"] += int(v.get("pedras") or 0)
+                dtc[classe]["ct"] += float(v.get("ct") or 0)
+
+    saida = {
+        "metros_mes": round(metros_mes, 2),
+        "metros_planeados_mes": round(plano_mes, 2),
+        "furos_em_curso": sum(1 for f in furos if f.estado == "em_sondagem"),
+        "amostras_pendentes_lab": len(pendentes),
+        "turnaround_medio_dias": round(sum(dias) / len(dias), 1) if dias else None,
+        "turnaround_max_dias": max(dias) if dias else None,
+        "lotes_qaqc_decididos": len(decididos),
+        "taxa_falhas_qaqc_pct": round(rejeitados / len(decididos) * 100, 1) if decididos else None,
+        "metros_por_mes": [{"mes": m, "metros": round(v, 2)} for m, v in por_mes.items()],
+        "metros_por_sonda": [{"sonda": s, "metros": round(v, 2)} for s, v in
+                             sorted(por_sonda.items(), key=lambda i: -i[1])],
+        "diamantes": {
+            "amostras_volumetricas": len(bulk),
+            "volume_escavado_m3": round(sum(a.volume_m3 or 0 for a in bulk), 2),
+            "massa_tratada_t": round(sum(p.massa_tratada_t or 0 for p in processamentos), 3),
+            "pendentes_lavaria": sum(1 for a in bulk if a.id not in com_processamento),
+            "por_alvo": [{"alvo": alvo, "corte_inferior_mm": corte, "amostras": g["amostras"], "pedras": g["pedras"],
+                          "ct": round(g["ct"], 3), "massa_tratada_t": round(g["massa_t"], 3),
+                          "teor_ct_100t": round(g["ct"] / g["massa_t"] * 100, 2) if g["massa_t"] and corte else None}
+                         for (alvo, corte), g in sorted(por_alvo.items(), key=lambda i: (i[0][0], i[0][1] or 0))],
+            "distribuicao_peneira": [{"classe": c, "pedras": dtc[c]["pedras"], "ct": round(dtc[c]["ct"], 3)}
+                                     for c in dia.CLASSES_DTC if c in dtc],
+        },
+    }
+    if project_id:  # FX-P-04: orçamento e metros planeados vs executados
+        projeto = db.get(Project, project_id)
+        executados = sum(f.profundidade_final or 0 for f in furos if f.data_fim)
+        custo = sum(f.custo_usd or 0 for f in furos)
+        saida["plano_execucao"] = {
+            "metros_planeados": projeto.metros_planeados if projeto else None,
+            "metros_executados": round(executados, 2),
+            "metros_pct": round(executados / projeto.metros_planeados * 100, 1)
+            if projeto and projeto.metros_planeados else None,
+            "orcamento_usd": projeto.orcamento_usd if projeto else None,
+            "custo_executado_usd": round(custo, 2),
+            "orcamento_pct": round(custo / projeto.orcamento_usd * 100, 1)
+            if projeto and projeto.orcamento_usd else None,
+        }
+    return saida
+
+
+def _por_categoria(estimativas) -> list[dict]:
+    grupos: dict[tuple, dict] = {}
+    for e in estimativas:
+        if e.estado == "rejeitado":
+            continue
+        chave = (e.metodologia or "—", e.categoria or "Sem categoria")
+        g = grupos.setdefault(chave, {"metodologia": chave[0], "categoria": chave[1], "estimativas": 0,
+                                      "tonelagem": 0.0, "quilates": 0.0, "valor_usd": 0.0})
+        g["estimativas"] += 1
+        g["tonelagem"] += e.tonelagem or 0
+        g["quilates"] += e.quilates or 0
+        g["valor_usd"] += e.valor_usd_total or 0
+    return [{**g, "tonelagem": round(g["tonelagem"], 2), "quilates": round(g["quilates"], 2),
+             "valor_usd": round(g["valor_usd"], 2)} for g in grupos.values()]

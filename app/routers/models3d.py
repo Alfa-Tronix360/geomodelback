@@ -1,5 +1,5 @@
 """Modelação geológica 3D: modelos, domínios e versões de ficheiro."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -7,12 +7,13 @@ from app.common import paginar
 from app.database import get_db
 from app.deps import Contexto, exige, exigir_empresa
 from app.models import (
-    GeologicalDomain, GeologicalModel, Lithology, ModelVersion, Project, agora,
+    GeologicalDomain, GeologicalModel, Lithology, ModelMesh, ModelVersion, Project, User, agora,
 )
 from app.schemas import (
-    DominioActualizar, DominioCriar, DominioSaida, ModeloActualizar, ModeloCriar, ModeloSaida,
+    DominioActualizar, DominioCriar, DominioSaida, MalhaSaida, ModeloActualizar, ModeloCriar, ModeloSaida,
     Pagina, VersaoCriar, VersaoSaida,
 )
+from app.services import malhas
 from app.services.auditoria import auditar, serializar
 
 router = APIRouter(prefix="/models", tags=["Modelação 3D"])
@@ -124,12 +125,28 @@ def eliminar(model_id: str, ctx: Contexto = Depends(exige("models", "delete")),
 
 
 # ---------------------------------------------------------------- domínios
+def _saida_dominio(db: Session, dominio: GeologicalDomain) -> DominioSaida:
+    """F6-16: volume do domínio, volume dos sólidos fechados da versão actual e quem validou."""
+    saida = DominioSaida.model_validate(dominio)
+    modelo = db.get(GeologicalModel, dominio.model_id)
+    versao = db.scalar(select(ModelVersion).where(ModelVersion.model_id == dominio.model_id,
+                                                  ModelVersion.numero_versao == modelo.versao_actual)) if modelo else None
+    if versao is not None:
+        volumes = [m.volume_m3 for m in db.scalars(select(ModelMesh).where(
+            ModelMesh.version_id == versao.id, ModelMesh.domain_id == dominio.id)) if m.volume_m3]
+        saida.volume_solido_m3 = round(sum(volumes), 2) if volumes else None
+    if dominio.validado_por:
+        u = db.get(User, dominio.validado_por)
+        saida.validado_por_nome = u.nome if u else None
+    return saida
+
+
 @router.get("/{model_id}/domains", response_model=list[DominioSaida], summary="Domínios do modelo")
 def listar_dominios(model_id: str, ctx: Contexto = Depends(exige("models", "view")),
                     db: Session = Depends(get_db)):
     modelo = _obter(db, exigir_empresa(ctx), model_id)
-    return list(db.scalars(select(GeologicalDomain).where(
-        GeologicalDomain.model_id == modelo.id).order_by(GeologicalDomain.codigo)))
+    return [_saida_dominio(db, d) for d in db.scalars(select(GeologicalDomain).where(
+        GeologicalDomain.model_id == modelo.id).order_by(GeologicalDomain.codigo))]
 
 
 @router.post("/{model_id}/domains", response_model=DominioSaida, status_code=201,
@@ -147,7 +164,7 @@ def criar_dominio(model_id: str, dados: DominioCriar,
     db.flush()
     auditar(db, ctx, "criar", "geological_domain", dominio.id, depois=serializar(dominio))
     db.commit()
-    return dominio
+    return _saida_dominio(db, dominio)
 
 
 @router.patch("/{model_id}/domains/{domain_id}", response_model=DominioSaida,
@@ -167,12 +184,36 @@ def actualizar_dominio(model_id: str, domain_id: str, dados: DominioActualizar,
                 GeologicalDomain.codigo == alteracoes["codigo"])):
             raise HTTPException(409, "Já existe um domínio com este código no modelo")
     antes = serializar(dominio)
+    if dominio.validado_em and alteracoes.get("volume_m3", dominio.volume_m3) != dominio.volume_m3:
+        # F6-16: volume alterado depois de validado volta a precisar de validação
+        dominio.validado_por = None
+        dominio.validado_em = None
     for campo, valor in alteracoes.items():
         setattr(dominio, campo, valor)
     auditar(db, ctx, "actualizar", "geological_domain", dominio.id, antes=antes,
             depois=serializar(dominio))
     db.commit()
-    return dominio
+    return _saida_dominio(db, dominio)
+
+
+@router.post("/{model_id}/domains/{domain_id}/validate", response_model=DominioSaida,
+             summary="Validar o domínio e o seu volume (F6-16)")
+def validar_dominio(model_id: str, domain_id: str, ctx: Contexto = Depends(exige("models", "validate")),
+                    db: Session = Depends(get_db)):
+    company_id = exigir_empresa(ctx)
+    _obter(db, company_id, model_id)
+    dominio = _dominio(db, company_id, model_id, domain_id)
+    saida = _saida_dominio(db, dominio)
+    antes = serializar(dominio)
+    if dominio.volume_m3 is None:
+        if saida.volume_solido_m3 is None:
+            raise HTTPException(422, "Indique o volume do domínio (ou carregue um sólido fechado) antes de validar")
+        dominio.volume_m3 = saida.volume_solido_m3
+    dominio.validado_por = ctx.utilizador.id
+    dominio.validado_em = agora()
+    auditar(db, ctx, "validar", "geological_domain", dominio.id, antes=antes, depois=serializar(dominio))
+    db.commit()
+    return _saida_dominio(db, dominio)
 
 
 @router.delete("/{model_id}/domains/{domain_id}", status_code=204, summary="Apagar domínio")
@@ -252,9 +293,84 @@ def apagar_versao(model_id: str, version_id: str,
     if versao.estado == "validado":
         raise HTTPException(409, "Versões validadas não podem ser apagadas")
     auditar(db, ctx, "eliminar", "model_version", versao.id, antes=serializar(versao))
+    for malha in db.scalars(select(ModelMesh).where(ModelMesh.version_id == versao.id)):
+        db.delete(malha)
     db.delete(versao)
     if modelo.versao_actual == versao.numero_versao:
         maximo = db.scalar(select(func.max(ModelVersion.numero_versao)).where(
             ModelVersion.model_id == modelo.id, ModelVersion.id != versao.id))
         modelo.versao_actual = int(maximo or 0)
+    db.commit()
+
+
+# ---------------------------------------------------------------- sólidos e superfícies (F6-14)
+def _saida_malha(m: ModelMesh) -> MalhaSaida:
+    saida = MalhaSaida.model_validate(m)
+    saida.num_vertices = len(m.vertices or []) // 3
+    saida.num_triangulos = len(m.faces or []) // 3
+    return saida
+
+
+@router.get("/{model_id}/meshes", response_model=list[MalhaSaida], summary="Sólidos e superfícies do modelo")
+def listar_malhas(model_id: str, version_id: str | None = None, ctx: Contexto = Depends(exige("models", "view")),
+                  db: Session = Depends(get_db)):
+    modelo = _obter(db, exigir_empresa(ctx), model_id)
+    consulta = select(ModelMesh).where(ModelMesh.model_id == modelo.id)
+    if version_id:
+        consulta = consulta.where(ModelMesh.version_id == version_id)
+    return [_saida_malha(m) for m in db.scalars(consulta.order_by(ModelMesh.criado_em))]
+
+
+@router.post("/{model_id}/versions/{version_id}/meshes", response_model=MalhaSaida, status_code=201,
+             summary="Carregar sólido ou superfície (OBJ ou DXF) para o visualizador 3D")
+async def carregar_malha(model_id: str, version_id: str, ficheiro: UploadFile = File(...),
+                         nome: str | None = Form(None), domain_id: str | None = Form(None),
+                         tipo: str | None = Form(None), cor: str | None = Form(None),
+                         ctx: Contexto = Depends(exige("models", "edit")), db: Session = Depends(get_db)):
+    company_id = exigir_empresa(ctx)
+    modelo = _obter(db, company_id, model_id)
+    versao = _versao(db, company_id, model_id, version_id)
+    if versao.estado == "validado":
+        raise HTTPException(409, "A versão já está validada: crie uma versão nova para alterar os sólidos")
+    dominio = _dominio(db, company_id, model_id, domain_id) if domain_id else None
+    if tipo not in (None, "", "solido", "superficie"):
+        raise HTTPException(422, "Tipo: solido ou superficie")
+    conteudo = await ficheiro.read()
+    try:
+        lido = malhas.ler(ficheiro.filename or "malha.obj", conteudo)
+    except malhas.ErroMalha as erro:
+        raise HTTPException(422, str(erro)) from None
+    malha = ModelMesh(company_id=company_id, model_id=modelo.id, version_id=versao.id,
+                      domain_id=dominio.id if dominio else None,
+                      nome=(nome or (ficheiro.filename or "malha").rsplit(".", 1)[0])[:160],
+                      tipo=tipo or ("solido" if lido["fechada"] else "superficie"),
+                      ficheiro=(ficheiro.filename or "")[:255] or None, formato=lido["formato"],
+                      vertices=lido["vertices"], faces=lido["faces"], volume_m3=lido["volume_m3"],
+                      cor=cor or (dominio.cor if dominio else None))
+    db.add(malha)
+    if dominio is not None and dominio.volume_m3 is None and lido["volume_m3"]:
+        dominio.volume_m3 = lido["volume_m3"]  # F6-16: volume do sólido fechado
+    if not versao.formato:
+        versao.formato = lido["formato"]
+    db.flush()
+    auditar(db, ctx, "criar", "model_mesh", malha.id,
+            depois={"nome": malha.nome, "ficheiro": malha.ficheiro, "triangulos": lido["num_triangulos"],
+                    "volume_m3": malha.volume_m3, "versao": versao.numero_versao})
+    db.commit()
+    return _saida_malha(malha)
+
+
+@router.delete("/{model_id}/meshes/{mesh_id}", status_code=204, summary="Apagar sólido ou superfície")
+def apagar_malha(model_id: str, mesh_id: str, ctx: Contexto = Depends(exige("models", "edit")),
+                 db: Session = Depends(get_db)):
+    company_id = exigir_empresa(ctx)
+    _obter(db, company_id, model_id)
+    malha = db.get(ModelMesh, mesh_id)
+    if malha is None or malha.company_id != company_id or malha.model_id != model_id:
+        raise HTTPException(404, "Sólido não encontrado")
+    versao = db.get(ModelVersion, malha.version_id)
+    if versao is not None and versao.estado == "validado":
+        raise HTTPException(409, "Os sólidos de uma versão validada não podem ser apagados")
+    auditar(db, ctx, "eliminar", "model_mesh", malha.id, antes={"nome": malha.nome, "ficheiro": malha.ficheiro})
+    db.delete(malha)
     db.commit()

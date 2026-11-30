@@ -28,7 +28,10 @@ EstadoAmostra = Literal["registada", "enviada", "recebida", "analisada", "rejeit
 EstadoResultado = Literal["preliminar", "validado", "rejeitado"]
 EstadoModelo = Literal["rascunho", "validado", "arquivado"]
 TipoModelo = Literal["superficie", "solido", "bloco", "combinado"]
-FormatoModelo = Literal["obj", "stl", "las", "geojson", "dxf", "shp", "outro"]
+FormatoModelo = Literal["obj", "stl", "las", "geojson", "dxf", "shp", "00t", "outro"]
+SoftwareModelo = Literal["leapfrog", "micromine", "surpac", "datamine", "outro"]  # F6-15
+GrauAlteracao = Literal["fresco", "fraco", "moderado", "forte", "completo"]  # FX-I-02
+ContactoIntervalo = Literal["topo_kimberlito", "base_cobertura"]  # FX-I-03
 EstadoEstimativa = Literal["rascunho", "validado", "aprovado", "rejeitado"]
 MetodoEstimativa = Literal["idw", "kriging", "vizinho_mais_proximo", "manual"]
 
@@ -205,6 +208,14 @@ class ProjectoCriar(Entrada):
     data_inicio: date | None = None
     data_fim: date | None = None
     gestor_id: str | None = None
+    # FX-P-02 a FX-P-04
+    titular: str | None = Field(None, max_length=160)
+    titulo_numero: str | None = Field(None, max_length=80)
+    titulo_validade: date | None = None
+    titulo_entidade: str | None = Field(None, max_length=120, description="Entidade emissora (ex.: ANRM)")
+    geologo_id: str | None = None
+    orcamento_usd: float | None = Field(None, ge=0)
+    metros_planeados: float | None = Field(None, ge=0)
 
     @model_validator(mode="after")
     def _datas(self):
@@ -229,6 +240,13 @@ class ProjectoActualizar(Entrada):
     data_inicio: date | None = None
     data_fim: date | None = None
     gestor_id: str | None = None
+    titular: str | None = Field(None, max_length=160)
+    titulo_numero: str | None = Field(None, max_length=80)
+    titulo_validade: date | None = None
+    titulo_entidade: str | None = Field(None, max_length=120)
+    geologo_id: str | None = None
+    orcamento_usd: float | None = Field(None, ge=0)
+    metros_planeados: float | None = Field(None, ge=0)
 
 
 class ProjectoSaida(Saida):
@@ -250,9 +268,47 @@ class ProjectoSaida(Saida):
     data_inicio: date | None
     data_fim: date | None
     gestor_id: str | None
+    metodologia: str | None = None
+    metodologia_secundaria: str | None = None
+    grupo_complexidade: str | None = None
+    fase_codigo: str | None = None
+    titular: str | None = None
+    titulo_numero: str | None = None
+    titulo_validade: date | None = None
+    titulo_entidade: str | None = None
+    titulo_alerta: str | None = None
+    geologo_id: str | None = None
+    orcamento_usd: float | None = None
+    metros_planeados: float | None = None
     criado_em: datetime
     actualizado_em: datetime
     eliminado_em: datetime | None
+
+
+class MetodologiaActualizar(Entrada):
+    """F5-07 a F5-10, F5-15: configuração da metodologia do projecto."""
+    metodologia: str | None = Field(None, max_length=20)
+    metodologia_secundaria: str | None = Field(None, max_length=20)
+    grupo_complexidade: str | None = Field(None, max_length=4)
+    edicao_codigo: str | None = Field(None, max_length=40)
+    pessoa_competente: dict | None = None
+    condicionantes: dict | None = None
+
+
+class MudarFase(Entrada):
+    """F5-12: passar o projecto para outra fase."""
+    fase_codigo: str = Field(min_length=1, max_length=40)
+    justificacao: str | None = None
+
+
+class EntregavelActualizar(Entrada):
+    estado: str = Field(pattern="^(pendente|fechado|justificado)$")
+    justificacao: str | None = None
+
+
+class Table1Guardar(Entrada):
+    norma: str = Field(pattern="^(JORC|SAMREC)$")
+    criterios: dict[str, dict]
 
 
 class AreaProjetoCriar(Entrada):
@@ -333,6 +389,10 @@ class FuroCriar(Entrada):
     sistema_coordenadas: str | None = Field(None, max_length=40, description="Código do catálogo (F3-02)")
     metodo_levantamento: str | None = Field(None, max_length=30, description="GPS, DGPS ou Estação total")
     target_id: str | None = Field(None, description="Alvo / anomalia que o furo testa (F3-05)")
+    diametro: str | None = Field(None, max_length=20, description="HQ, NQ, PQ… ou mm (RC/percussão) — FX-S-01")
+    empreiteiro: str | None = Field(None, max_length=120, description="Código do catálogo de empreiteiros")
+    motivo_abandono: str | None = None
+    custo_usd: float | None = Field(None, ge=0, description="Custo do furo (relatório mensal, F6-02)")
 
     @model_validator(mode="after")
     def _validar(self):
@@ -366,6 +426,10 @@ class FuroActualizar(Entrada):
     sistema_coordenadas: str | None = Field(None, max_length=40)
     metodo_levantamento: str | None = Field(None, max_length=30)
     target_id: str | None = None
+    diametro: str | None = Field(None, max_length=20)
+    empreiteiro: str | None = Field(None, max_length=120)
+    motivo_abandono: str | None = None
+    custo_usd: float | None = Field(None, ge=0)
 
 
 class FuroSaida(Saida):
@@ -396,6 +460,10 @@ class FuroSaida(Saida):
     sistema_coordenadas: str | None = None
     metodo_levantamento: str | None = None
     target_id: str | None = None
+    diametro: str | None = None
+    empreiteiro: str | None = None
+    motivo_abandono: str | None = None
+    custo_usd: float | None = None
     avisos: list[str] = Field(default_factory=list)
 
 
@@ -406,6 +474,9 @@ class FuroDetalhe(FuroSaida):
     num_surveys: int = 0
     num_intervalos: int = 0
     num_amostras: int = 0
+    # FX-I-04: calculados a partir do logging dos intervalos
+    espessura_cobertura: float | None = None
+    topo_kimberlito: float | None = None
 
 
 class SurveyCriar(Entrada):
@@ -434,6 +505,16 @@ class IntervaloCriar(Entrada):
     descricao: str | None = None
     recuperacao_pct: float | None = Field(None, ge=0, le=100)
     rqd_pct: float | None = Field(None, ge=0, le=100)
+    zona_mineralizada: bool | None = None
+    dominio: str | None = Field(None, max_length=120)
+    cor: str | None = Field(None, max_length=60)
+    granulometria: str | None = Field(None, max_length=60)
+    grau_alteracao: GrauAlteracao | None = None
+    xenolitos_pct: float | None = Field(None, ge=0, le=100)
+    xenolitos_tipo: str | None = Field(None, max_length=160)
+    indicadores_visiveis: bool | None = None
+    indicadores_quais: str | None = Field(None, max_length=160)
+    contacto: ContactoIntervalo | None = None
 
     @model_validator(mode="after")
     def _ordem(self):
@@ -450,6 +531,16 @@ class IntervaloActualizar(Entrada):
     descricao: str | None = None
     recuperacao_pct: float | None = Field(None, ge=0, le=100)
     rqd_pct: float | None = Field(None, ge=0, le=100)
+    zona_mineralizada: bool | None = None
+    dominio: str | None = Field(None, max_length=120)
+    cor: str | None = Field(None, max_length=60)
+    granulometria: str | None = Field(None, max_length=60)
+    grau_alteracao: GrauAlteracao | None = None
+    xenolitos_pct: float | None = Field(None, ge=0, le=100)
+    xenolitos_tipo: str | None = Field(None, max_length=160)
+    indicadores_visiveis: bool | None = None
+    indicadores_quais: str | None = Field(None, max_length=160)
+    contacto: ContactoIntervalo | None = None
 
 
 class IntervaloSaida(Saida):
@@ -463,6 +554,16 @@ class IntervaloSaida(Saida):
     descricao: str | None
     recuperacao_pct: float | None
     rqd_pct: float | None
+    zona_mineralizada: bool | None = None
+    dominio: str | None = None
+    cor: str | None = None
+    granulometria: str | None = None
+    grau_alteracao: str | None = None
+    xenolitos_pct: float | None = None
+    xenolitos_tipo: str | None = None
+    indicadores_visiveis: bool | None = None
+    indicadores_quais: str | None = None
+    contacto: str | None = None
     criado_em: datetime
     actualizado_em: datetime
 
@@ -721,6 +822,7 @@ class DominioCriar(Entrada):
     descricao: str | None = None
     cor: str | None = None
     lithology_id: str | None = None
+    volume_m3: float | None = Field(None, ge=0)
 
 
 class DominioActualizar(Entrada):
@@ -729,6 +831,7 @@ class DominioActualizar(Entrada):
     descricao: str | None = None
     cor: str | None = None
     lithology_id: str | None = None
+    volume_m3: float | None = Field(None, ge=0)
 
 
 class DominioSaida(Saida):
@@ -740,6 +843,11 @@ class DominioSaida(Saida):
     descricao: str | None
     cor: str | None
     lithology_id: str | None
+    volume_m3: float | None = None
+    volume_solido_m3: float | None = None  # soma dos sólidos fechados ligados ao domínio (F6-14)
+    validado_por: str | None = None
+    validado_por_nome: str | None = None
+    validado_em: datetime | None = None
     criado_em: datetime
     actualizado_em: datetime
 
@@ -752,6 +860,7 @@ class VersaoCriar(Entrada):
     ficheiro_chave: str | None = None
     ficheiro_url: str | None = None
     formato: FormatoModelo | None = None
+    software_origem: SoftwareModelo | None = None
     metadados: dict | None = None
 
 
@@ -766,6 +875,7 @@ class VersaoSaida(Saida):
     ficheiro_chave: str | None
     ficheiro_url: str | None
     formato: str | None
+    software_origem: str | None = None
     metadados: dict | None
     criado_por: str | None
     validado_por: str | None
@@ -791,6 +901,20 @@ class EstimativaCriar(Entrada):
     metal_contido: float | None = Field(None, ge=0)
     parametros: dict | None = None
     versao: int = Field(1, ge=1)
+    # Fase 5 — classificação (F5-01, F5-02, F5-08, F5-14) e diamantes (F5-03, F5-05)
+    dominio: str | None = Field(None, max_length=120)
+    target_id: str | None = None
+    data_referencia: date | None = None
+    metodologia: str | None = Field(None, max_length=20)
+    edicao_codigo: str | None = Field(None, max_length=40)
+    categoria: str | None = Field(None, max_length=40)
+    metodologia_secundaria: str | None = Field(None, max_length=20)
+    categoria_secundaria: str | None = Field(None, max_length=40)
+    classificacao_justificacao: str | None = None
+    pessoa_competente: dict | None = None
+    corte_inferior_mm: float | None = Field(None, gt=0)
+    valor_usd_ct: float | None = Field(None, ge=0)
+    criterios: dict | None = None
 
 
 class EstimativaActualizar(Entrada):
@@ -808,6 +932,20 @@ class EstimativaActualizar(Entrada):
     metal_contido: float | None = Field(None, ge=0)
     parametros: dict | None = None
     versao: int | None = Field(None, ge=1)
+    # Fase 5 — classificação (F5-01, F5-02, F5-08, F5-14) e diamantes (F5-03, F5-05)
+    dominio: str | None = Field(None, max_length=120)
+    target_id: str | None = None
+    data_referencia: date | None = None
+    metodologia: str | None = Field(None, max_length=20)
+    edicao_codigo: str | None = Field(None, max_length=40)
+    categoria: str | None = Field(None, max_length=40)
+    metodologia_secundaria: str | None = Field(None, max_length=20)
+    categoria_secundaria: str | None = Field(None, max_length=40)
+    classificacao_justificacao: str | None = None
+    pessoa_competente: dict | None = None
+    corte_inferior_mm: float | None = Field(None, gt=0)
+    valor_usd_ct: float | None = Field(None, ge=0)
+    criterios: dict | None = None
 
 
 class EstimativaSaida(Saida):
@@ -830,6 +968,24 @@ class EstimativaSaida(Saida):
     avisos: list[str] = Field(default_factory=list)
     parametros: dict | None
     versao: int
+    dominio: str | None = None
+    target_id: str | None = None
+    data_referencia: date | None = None
+    metodologia: str | None = None
+    edicao_codigo: str | None = None
+    categoria: str | None = None
+    metodologia_secundaria: str | None = None
+    categoria_secundaria: str | None = None
+    classificacao_por: str | None = None
+    classificacao_em: datetime | None = None
+    classificacao_justificacao: str | None = None
+    pessoa_competente: dict | None = None
+    corte_inferior_mm: float | None = None
+    valor_usd_ct: float | None = None
+    quilates: float | None = None
+    valor_usd_t: float | None = None
+    valor_usd_total: float | None = None
+    criterios: dict | None = None
     criado_por: str | None
     validado_por: str | None
     validado_em: datetime | None
@@ -883,7 +1039,23 @@ class DashboardSaida(BaseModel):
     por_estado_sondagem: dict[str, int]
     por_estado_alvo: dict[str, int] = Field(default_factory=dict)
     funil_alvos: dict[str, int] = Field(default_factory=dict)
+    recursos_por_categoria: list[dict] = Field(default_factory=list)
     por_mineral: list[dict]
+    # FX-D-02 / FX-D-03
+    metros_mes: float = 0.0
+    metros_planeados_mes: float = 0.0
+    furos_em_curso: int = 0
+    amostras_pendentes_lab: int = 0
+    turnaround_medio_dias: float | None = None
+    turnaround_max_dias: int | None = None
+    lotes_qaqc_decididos: int = 0
+    taxa_falhas_qaqc_pct: float | None = None
+    metros_por_mes: list[dict] = Field(default_factory=list)
+    metros_por_sonda: list[dict] = Field(default_factory=list)
+    # FX-D-05 a FX-D-07
+    diamantes: dict = Field(default_factory=dict)
+    # FX-P-04 (só com project_id)
+    plano_execucao: dict | None = None
 
 
 class ErroImportacao(BaseModel):
@@ -897,3 +1069,35 @@ class ImportacaoSaida(BaseModel):
     ignorados: int
     previa: list[dict] = Field(default_factory=list)
     erros: list[ErroImportacao] = Field(default_factory=list)
+    registo_id: str | None = None  # F6-12: registo da importação (com relatório de erros)
+
+
+class RegistoImportacaoSaida(Saida):
+    """F6-12: importação feita (ou recusada por erros)."""
+    id: str
+    entidade: str
+    ficheiro: str
+    estado: str
+    linhas: int
+    criados: int
+    num_erros: int = 0
+    user_id: str | None
+    utilizador_nome: str | None = None
+    criado_em: datetime
+
+
+class MalhaSaida(Saida):
+    """F6-14: sólido/superfície do modelo (sem os vértices, que vêm na cena)."""
+    id: str
+    model_id: str
+    version_id: str
+    domain_id: str | None
+    nome: str
+    tipo: str
+    ficheiro: str | None
+    formato: str | None
+    volume_m3: float | None
+    cor: str | None
+    num_vertices: int = 0
+    num_triangulos: int = 0
+    criado_em: datetime
