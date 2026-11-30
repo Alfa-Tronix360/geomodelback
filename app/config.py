@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # true = no arranque repõe a senha do ADMIN_EMAIL com o valor de ADMIN_PASSWORD
     admin_repor_senha: bool = False
     auto_criar_tabelas: bool = True
+    # F4-J3: alerta para amostras volumétricas sem processamento na lavaria há mais de N dias
+    dias_alerta_lavaria: int = 30
 
     @property
     def origens(self) -> list[str]:

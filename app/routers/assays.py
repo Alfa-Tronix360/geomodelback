@@ -11,6 +11,31 @@ from app.schemas import (
     Pagina, ResultadoActualizar, ResultadoCriar, ResultadoSaida,
 )
 from app.services.auditoria import auditar, serializar
+from app.services.catalogos import resolver_parametro
+
+
+def aplicar_ld(valores: dict) -> dict:
+    """F4-10: «<LD». Marcado: o valor guardado é o LD (tem de ser conhecido). Um valor abaixo do LD
+    fica marcado automaticamente."""
+    ld = valores.get("limite_deteccao")
+    if valores.get("abaixo_ld"):
+        if not ld:
+            raise HTTPException(422, "Para registar «<LD» indique o limite de detecção (ou defina-o no catálogo)")
+        valores["valor"] = ld
+    elif ld and valores.get("valor") is not None and valores["valor"] < ld:
+        valores["abaixo_ld"] = True
+    return valores
+
+
+def _catalogo(db: Session, company_id: str, valores: dict) -> dict:
+    """F2-16: parâmetro, método, unidade e LD a partir do catálogo de parâmetros analíticos."""
+    try:
+        valores.update(resolver_parametro(
+            db, company_id, valores["parametro"], valores.get("metodo"), valores.get("unidade"),
+            valores.get("limite_deteccao")))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return valores
 
 router = APIRouter(prefix="/assays", tags=["Resultados laboratoriais"])
 
@@ -91,11 +116,12 @@ def criar(dados: ResultadoCriar, ctx: Contexto = Depends(exige("assays", "create
     company_id = exigir_empresa(ctx)
     _validar_amostra(db, company_id, dados.sample_id)
     _validar_laboratorio(db, company_id, dados.laboratory_id)
-    if _duplicado(db, dados.sample_id, dados.laboratory_id, dados.parametro, dados.metodo):
+    valores = aplicar_ld(_catalogo(db, company_id, dados.model_dump(exclude={"estado"})))
+    if _duplicado(db, dados.sample_id, dados.laboratory_id, valores["parametro"], valores["metodo"]):
         raise HTTPException(409, "Já existe um resultado para esta amostra, laboratório, parâmetro e método")
     if dados.estado == "validado" and not _pode_validar(ctx):
         raise HTTPException(403, "Sem permissão para validar resultados laboratoriais")
-    resultado = AssayResult(company_id=company_id, **dados.model_dump(exclude={"estado"}))
+    resultado = AssayResult(company_id=company_id, **valores)
     resultado.estado = dados.estado
     _aplicar_estado(resultado, dados.estado, ctx)
     db.add(resultado)
@@ -117,6 +143,23 @@ def actualizar(result_id: str, dados: ResultadoActualizar,
     company_id = exigir_empresa(ctx)
     resultado = _obter(db, company_id, result_id)
     alteracoes = dados.model_dump(exclude_unset=True)
+    if {"parametro", "metodo", "unidade", "limite_deteccao"} & alteracoes.keys():
+        combinado = {
+            "parametro": alteracoes.get("parametro", resultado.parametro),
+            "metodo": alteracoes.get("metodo", resultado.metodo),
+            "unidade": alteracoes.get("unidade", resultado.unidade),
+            "limite_deteccao": alteracoes.get("limite_deteccao", resultado.limite_deteccao),
+        }
+        if "parametro" in alteracoes and "metodo" not in alteracoes:
+            combinado["metodo"] = None  # mudou o parâmetro: o método vem do catálogo
+        if ("parametro" in alteracoes or "metodo" in alteracoes) and "unidade" not in alteracoes:
+            combinado["unidade"] = None
+        alteracoes.update(_catalogo(db, company_id, combinado))
+    if {"valor", "abaixo_ld", "limite_deteccao", "parametro", "metodo"} & alteracoes.keys():
+        ld_comb = {c: alteracoes.get(c, getattr(resultado, c)) for c in ("valor", "abaixo_ld", "limite_deteccao")}
+        if "valor" in alteracoes and "abaixo_ld" not in alteracoes:
+            ld_comb["abaixo_ld"] = False  # novo valor: volta a avaliar se está abaixo do LD
+        alteracoes.update(aplicar_ld(ld_comb))
     parametro = alteracoes.get("parametro", resultado.parametro)
     metodo = alteracoes.get("metodo", resultado.metodo)
     if _duplicado(db, resultado.sample_id, resultado.laboratory_id, parametro, metodo,

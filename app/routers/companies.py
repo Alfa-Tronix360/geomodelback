@@ -9,6 +9,7 @@ from app.deps import Contexto, contexto_actual, exige_superadmin
 from app.models import Company, CompanyUser, agora
 from app.schemas import EmpresaActualizar, EmpresaCriar, EmpresaSaida, Pagina
 from app.services.auditoria import auditar, serializar
+from app.services.catalogos import semear_catalogos
 from app.services.perfis import criar_perfis_empresa
 
 router = APIRouter(prefix="/companies", tags=["Empresas"])
@@ -46,6 +47,7 @@ def criar(dados: EmpresaCriar, ctx: Contexto = Depends(exige_superadmin), db: Se
     db.add(empresa)
     db.flush()
     criar_perfis_empresa(db, empresa.id)
+    semear_catalogos(db, empresa.id)  # F2: listas iniciais (minerais, parâmetros, ...)
     auditar(db, ctx, "criar", "company", empresa.id, depois=serializar(empresa))
     db.commit()
     return empresa

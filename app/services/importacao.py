@@ -19,8 +19,11 @@ from sqlalchemy.orm import Session
 from app.common import normalizar
 from app.deps import Contexto
 from app.models import (
-    AssayResult, DrillHole, Laboratory, Lithology, Project, Sample, agora,
+    AssayResult, CatalogItem, DrillHole, Laboratory, Lithology, Project, Sample, Target, agora,
 )
+from app.services import localizacao
+from app.services.amostras import validar as validar_amostra
+from app.services.catalogos import resolver_parametro
 from app.schemas import (
     AmostraCriar, ErroImportacao, FuroCriar, ImportacaoSaida, LitologiaCriar, ResultadoCriar,
 )
@@ -67,6 +70,9 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "data_fim": ("data_fim", "fim", "end_date", "data de fim"),
         "sonda": ("sonda", "rig"),
         "notas": ("notas", "notes", "observacoes"),
+        "sistema_coordenadas": ("sistema_coordenadas", "sistema", "crs", "datum", "epsg"),
+        "metodo_levantamento": ("metodo_levantamento", "levantamento", "survey_method"),
+        "alvo": ("alvo", "target", "anomalia", "codigo_alvo"),
     },
     "samples": {
         "projecto": ("projecto", "projeto", "project", "project_code", "codigo_projecto",
@@ -82,6 +88,25 @@ ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
         "data_recolha": ("data_recolha", "data", "collection_date", "data de recolha"),
         "recolhido_por": ("recolhido_por", "geologo", "collected_by"),
         "notas": ("notas", "notes", "observacoes"),
+        "alvo": ("alvo", "target", "anomalia", "codigo_alvo"),
+        # Fase 4
+        "qaqc_tipo": ("qaqc", "qaqc_tipo", "tipo_qaqc", "qc_type"),
+        "crm": ("crm", "padrao", "standard", "codigo_crm"),
+        "original": ("original", "amostra_original", "duplicado_de", "parent"),
+        "latitude": ("latitude", "lat"),
+        "longitude": ("longitude", "lon", "long"),
+        "x": ("x", "este", "east"),
+        "y": ("y", "norte", "north"),
+        "sistema_coordenadas": ("sistema_coordenadas", "sistema", "crs", "epsg"),
+        "volume_m3": ("volume_m3", "volume"),
+        "massa_humida_kg": ("massa_humida_kg", "massa_humida", "wet_mass_kg"),
+        "massa_seca_kg": ("massa_seca_kg", "massa_seca", "dry_mass_kg"),
+        "fracao_mm": ("fracao_mm", "fracao", "fraccao", "size_fraction"),
+        "destino": ("destino", "destination"),
+        "laboratorio": ("laboratorio", "laboratory", "lab"),
+        "lote": ("lote", "guia", "guia_remessa", "batch", "despacho"),
+        "data_envio": ("data_envio", "envio", "dispatch_date"),
+        "data_recepcao": ("data_recepcao", "recepcao", "received_date"),
     },
     "assays": {
         "amostra": ("amostra", "sample", "sample_code", "codigo_amostra"),
@@ -328,14 +353,34 @@ def _preparar_sondagem(db: Session, company_id: str, linha: dict[str, Any]):
         "data_fim": _data(_campo(linha, "drill_holes", "data_fim"), "data_fim"),
         "sonda": _texto(_campo(linha, "drill_holes", "sonda")),
         "notas": _texto(_campo(linha, "drill_holes", "notas")),
+        "sistema_coordenadas": _texto(_campo(linha, "drill_holes", "sistema_coordenadas")),
+        "metodo_levantamento": _texto(_campo(linha, "drill_holes", "metodo_levantamento")),
     }
     dados.update({chave: valor for chave, valor in opcionais.items() if valor is not None})
+    alvo_codigo = _texto(_campo(linha, "drill_holes", "alvo"))
+    if alvo_codigo:
+        dados["target_id"] = _alvo_id(db, company_id, projeto.id, alvo_codigo)
     modelo = FuroCriar(**dados)
+    # F3-02: sistema de coordenadas e método de levantamento, com as mesmas regras do formulário
+    loc = modelo.model_dump()
+    loc["metodo_levantamento"] = localizacao.metodo_levantamento(loc.get("metodo_levantamento"))
+    localizacao.resolver(db, company_id, loc)
+    modelo = modelo.model_copy(update={c: loc[c] for c in
+                                       ("x", "y", "latitude", "longitude", "sistema_coordenadas", "metodo_levantamento")})
     previa = {
         "projecto": projeto.codigo, "codigo": modelo.codigo, "tipo": modelo.tipo,
         "estado": modelo.estado, "profundidade_final": modelo.profundidade_final,
     }
     return modelo, previa, (projeto.id, modelo.codigo.lower())
+
+
+def _alvo_id(db: Session, company_id: str, project_id: str, codigo: str) -> str:
+    alvo = db.scalar(select(Target).where(Target.company_id == company_id, Target.project_id == project_id,
+                                          Target.eliminado_em.is_(None),
+                                          func.lower(Target.codigo) == codigo.strip().lower()))
+    if alvo is None:
+        raise ValueError(f"Alvo '{codigo}' não encontrado no projecto")
+    return alvo.id
 
 
 def _preparar_amostra(db: Session, company_id: str, linha: dict[str, Any]):
@@ -369,7 +414,57 @@ def _preparar_amostra(db: Session, company_id: str, linha: dict[str, Any]):
         if furo and furo.profundidade_final is not None and dados["ate"] > furo.profundidade_final:
             raise ValueError(
                 f"A amostra excede a profundidade final do furo ({furo.profundidade_final} m)")
+    # F3-04: amostra de furo herda o alvo do furo; amostra de superfície indica o alvo
+    if dados.get("drill_hole_id"):
+        furo = db.get(DrillHole, dados["drill_hole_id"])
+        if furo is not None and furo.target_id:
+            dados["target_id"] = furo.target_id
+    alvo_codigo = _texto(_campo(linha, "samples", "alvo"))
+    if alvo_codigo and not dados.get("target_id"):
+        dados["target_id"] = _alvo_id(db, company_id, projeto.id, alvo_codigo)
+    # Fase 4: QA/QC, coordenadas de superfície, massas, envio
+    extra = {
+        "qaqc_tipo": _estado(_campo(linha, "samples", "qaqc_tipo")),
+        "latitude": _num(_campo(linha, "samples", "latitude"), "latitude"),
+        "longitude": _num(_campo(linha, "samples", "longitude"), "longitude"),
+        "x": _num(_campo(linha, "samples", "x"), "x"),
+        "y": _num(_campo(linha, "samples", "y"), "y"),
+        "sistema_coordenadas": _texto(_campo(linha, "samples", "sistema_coordenadas")),
+        "volume_m3": _num(_campo(linha, "samples", "volume_m3"), "volume_m3"),
+        "massa_humida_kg": _num(_campo(linha, "samples", "massa_humida_kg"), "massa_humida_kg"),
+        "massa_seca_kg": _num(_campo(linha, "samples", "massa_seca_kg"), "massa_seca_kg"),
+        "fracao_mm": _texto(_campo(linha, "samples", "fracao_mm")),
+        "destino": _estado(_campo(linha, "samples", "destino")),
+        "lote": _texto(_campo(linha, "samples", "lote")),
+        "data_envio": _data(_campo(linha, "samples", "data_envio"), "data_envio"),
+        "data_recepcao": _data(_campo(linha, "samples", "data_recepcao"), "data_recepcao"),
+    }
+    dados.update({c: v for c, v in extra.items() if v is not None})
+    crm_codigo = _texto(_campo(linha, "samples", "crm"))
+    if crm_codigo:
+        crm = db.scalar(select(CatalogItem).where(CatalogItem.company_id == company_id, CatalogItem.tipo == "crm",
+                                                  func.lower(CatalogItem.codigo) == crm_codigo.lower()))
+        if crm is None:
+            raise ValueError(f"Padrão CRM '{crm_codigo}' não está no catálogo")
+        dados["crm_id"] = crm.id
+    original_codigo = _texto(_campo(linha, "samples", "original"))
+    if original_codigo:
+        original = _amostra(db, company_id, original_codigo)
+        if original is None:
+            raise ValueError(f"Amostra original '{original_codigo}' não encontrada")
+        dados["amostra_original_id"] = original.id
+    laboratorio_codigo = _texto(_campo(linha, "samples", "laboratorio"))
+    if laboratorio_codigo:
+        laboratorio = _laboratorio(db, company_id, laboratorio_codigo)
+        if laboratorio is None:
+            raise ValueError(f"Laboratório '{laboratorio_codigo}' não encontrado")
+        dados["laboratory_id"] = laboratorio.id
     modelo = AmostraCriar(**dados)
+    valores = modelo.model_dump(mode="json") | modelo.model_dump(exclude={"custodia"})
+    furo_obj = db.get(DrillHole, modelo.drill_hole_id) if modelo.drill_hole_id else None
+    validar_amostra(db, company_id, valores, projeto, furo_obj)
+    modelo = modelo.model_copy(update={c: valores.get(c) for c in (
+        "latitude", "longitude", "x", "y", "sistema_coordenadas", "crm_id", "amostra_original_id")})
     previa = {
         "projecto": projeto.codigo, "furo": furo_codigo, "codigo": modelo.codigo,
         "de": modelo.de, "ate": modelo.ate, "estado": modelo.estado,
@@ -386,14 +481,23 @@ def _preparar_resultado(db: Session, company_id: str, linha: dict[str, Any]):
     laboratorio = _laboratorio(db, company_id, laboratorio_codigo)
     if laboratorio is None:
         raise ValueError(f"Laboratório '{laboratorio_codigo}' não encontrado")
-    valor = _num(_campo(linha, "assays", "valor"), "valor")
-    if valor is None:
-        raise ValueError("O campo 'valor' é obrigatório")
+    bruto = _campo(linha, "assays", "valor")
+    abaixo_ld = False
+    # F4-10: «<0,005» ou «<LD» = abaixo do limite de detecção
+    if isinstance(bruto, str) and bruto.strip().startswith("<"):
+        abaixo_ld = True
+        resto = bruto.strip()[1:].strip()
+        valor = None if resto.upper() in ("", "LD", "DL", "LOD") else _num(resto, "valor")
+    else:
+        valor = _num(bruto, "valor")
+        if valor is None:
+            raise ValueError("O campo 'valor' é obrigatório")
     dados: dict[str, Any] = {
         "sample_id": amostra.id,
         "laboratory_id": laboratorio.id,
         "parametro": _obrigatorio(linha, "assays", "parametro"),
         "valor": valor,
+        "abaixo_ld": abaixo_ld,
     }
     opcionais = {
         "unidade": _texto(_campo(linha, "assays", "unidade")),
@@ -404,6 +508,17 @@ def _preparar_resultado(db: Session, company_id: str, linha: dict[str, Any]):
     }
     dados.update({chave: valor for chave, valor in opcionais.items() if valor is not None})
     modelo = ResultadoCriar(**dados)
+    # F2-16: parâmetro/método/unidade/LD conferidos com o catálogo de parâmetros analíticos
+    modelo = modelo.model_copy(update=resolver_parametro(
+        db, company_id, modelo.parametro, modelo.metodo, modelo.unidade, modelo.limite_deteccao))
+    ld = {"valor": modelo.valor, "abaixo_ld": modelo.abaixo_ld, "limite_deteccao": modelo.limite_deteccao}
+    if ld["abaixo_ld"] and not ld["limite_deteccao"]:
+        raise ValueError("«<LD» sem limite de detecção: indique a coluna limite_deteccao ou defina-o no catálogo")
+    if ld["abaixo_ld"]:
+        ld["valor"] = ld["limite_deteccao"]
+    elif ld["limite_deteccao"] and ld["valor"] is not None and ld["valor"] < ld["limite_deteccao"]:
+        ld["abaixo_ld"] = True
+    modelo = modelo.model_copy(update=ld)
     previa = {
         "amostra": amostra.codigo, "laboratorio": laboratorio.codigo,
         "parametro": modelo.parametro, "valor": modelo.valor, "unidade": modelo.unidade,

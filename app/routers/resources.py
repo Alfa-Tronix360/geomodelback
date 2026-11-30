@@ -11,7 +11,8 @@ from app.schemas import (
     EstimativaActualizar, EstimativaCriar, EstimativaSaida, Pagina,
 )
 from app.services.auditoria import auditar, serializar
-from app.services.geo import calcular_estimativa
+from app.services.geo import calcular_estimativa, validar_densidade, validar_unidade_teor
+from app.services.indicadores import indicadores
 
 router = APIRouter(prefix="/resources", tags=["Estimativa de recursos"])
 
@@ -30,6 +31,15 @@ def _validar_projecto(db: Session, company_id: str, project_id: str) -> Project:
     return projeto
 
 
+UNIDADES_DIAMANTE = ("ct/100t", "ct/100 t", "ct/t")
+
+
+def _unidade_projecto(projeto: Project, unidade: str | None) -> None:
+    """F4-J5: em projectos de diamantes as unidades de metal (ppm, g/t, %) não se aplicam."""
+    if (projeto.tipo_commodity or "") == "diamante" and (unidade or "").strip().lower() not in UNIDADES_DIAMANTE:
+        raise HTTPException(422, "Projecto de diamantes: o teor é em ct/100 t ou ct/t (sem ppm, g/t ou metal contido)")
+
+
 def _validar_modelo(db: Session, company_id: str, project_id: str,
                     model_id: str | None) -> GeologicalModel | None:
     if not model_id:
@@ -43,13 +53,14 @@ def _validar_modelo(db: Session, company_id: str, project_id: str,
 
 
 def _recalcular(valores: dict) -> None:
+    """Tonelagem e metal são sempre calculados no servidor (F1-01): metal = tonelagem × teor médio."""
     tonelagem, metal = calcular_estimativa(
-        valores.get("volume_m3"), valores.get("densidade"), valores.get("teor_corte"),
+        valores.get("volume_m3"), valores.get("densidade"), valores.get("teor_medio"),
         valores.get("unidade_teor") or "ppm",
     )
     if tonelagem is not None:
         valores["tonelagem"] = tonelagem
-    if metal is not None:
+        # sem teor médio não há metal contido (antes usava-se, por engano, o teor de corte)
         valores["metal_contido"] = metal
 
 
@@ -69,12 +80,22 @@ def listar(project_id: str | None = None, estado: str | None = None,
     return {"total": total, "items": items}
 
 
+@router.get("/resumo", summary="Totais de recursos (mesma consulta do Dashboard)")
+def resumo(project_id: str | None = None, ctx: Contexto = Depends(exige("resources", "view")),
+           db: Session = Depends(get_db)):
+    """F1-04: os totais do ecrã Recursos saem da mesma consulta que o Dashboard e o projecto."""
+    return indicadores(db, exigir_empresa(ctx), project_id)
+
+
 @router.post("", response_model=EstimativaSaida, status_code=201, summary="Criar estimativa")
 def criar(dados: EstimativaCriar, ctx: Contexto = Depends(exige("resources", "create")),
           db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
-    _validar_projecto(db, company_id, dados.project_id)
+    projeto = _validar_projecto(db, company_id, dados.project_id)
     _validar_modelo(db, company_id, dados.project_id, dados.model_id)
+    _unidade_projecto(projeto, dados.unidade_teor)
+    validar_densidade(dados.densidade)
+    validar_unidade_teor(dados.unidade_teor)
     if dados.estado in ("validado", "aprovado") and not ctx.superadmin \
             and ("resources", "validate") not in ctx.permissoes:
         raise HTTPException(403, "Sem permissão para validar estimativas")
@@ -105,13 +126,18 @@ def actualizar(estimate_id: str, dados: EstimativaActualizar,
     alteracoes = dados.model_dump(exclude_unset=True)
     if "model_id" in alteracoes:
         _validar_modelo(db, company_id, estimativa.project_id, alteracoes["model_id"])
+    if "densidade" in alteracoes:
+        validar_densidade(alteracoes["densidade"])
+    if "unidade_teor" in alteracoes:
+        validar_unidade_teor(alteracoes["unidade_teor"])
+        _unidade_projecto(db.get(Project, estimativa.project_id), alteracoes["unidade_teor"])
     if alteracoes.get("estado") in ("validado", "aprovado") and not ctx.superadmin \
             and ("resources", "validate") not in ctx.permissoes:
         raise HTTPException(403, "Sem permissão para validar estimativas")
     combinado = {
         "volume_m3": alteracoes.get("volume_m3", estimativa.volume_m3),
         "densidade": alteracoes.get("densidade", estimativa.densidade),
-        "teor_corte": alteracoes.get("teor_corte", estimativa.teor_corte),
+        "teor_medio": alteracoes.get("teor_medio", estimativa.teor_medio),
         "unidade_teor": alteracoes.get("unidade_teor", estimativa.unidade_teor),
     }
     _recalcular(combinado)

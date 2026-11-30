@@ -1,16 +1,41 @@
 """Projectos mineiros, áreas e litologias."""
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.common import paginar
 from app.database import get_db
-from app.deps import Contexto, exige, exigir_empresa
-from app.models import CompanyUser, Lithology, Project, ProjectArea, User, agora
+from app.deps import Contexto, contexto_actual, exige, exigir_empresa
+from app.models import CompanyUser, DrillInterval, Lithology, Project, ProjectArea, User, agora
 from app.schemas import (
     AreaProjectoActualizar, AreaProjetoCriar, AreaProjectoSaida, LitologiaActualizar, LitologiaCriar,
-    LitologiaSaida, Pagina, ProjectoActualizar, ProjectoCriar, ProjectoSaida,
+    DashboardSaida, LitologiaSaida, Pagina, ProjectoActualizar, ProjectoCriar, ProjectoSaida,
 )
+from app.services.indicadores import indicadores
+from app.services.catalogos import normalizar_mineral, tipo_commodity
+
+
+def _sistema(db: Session, company_id: str, codigo: str | None) -> str | None:
+    """F3-01: sistema de coordenadas de origem do polígono, do catálogo."""
+    if not codigo:
+        return None
+    from app.services.catalogos import itens
+    sistemas = itens(db, company_id, "sistema_coordenadas")
+    if not sistemas:
+        return codigo
+    alvo = codigo.strip().lower()
+    for s in sistemas:
+        if alvo in (s.codigo.lower(), s.nome.lower()):
+            return s.codigo
+    raise HTTPException(422, f"Sistema de coordenadas «{codigo}» não está no catálogo")
+
+
+def _mineral(db: Session, company_id: str, mineral: str | None) -> str | None:
+    """F2-15: filtro e formulário usam o mesmo catálogo de minerais."""
+    try:
+        return normalizar_mineral(db, company_id, mineral)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 from app.services.auditoria import auditar, serializar
 from app.services.geo import validar_geojson
 from app.services.codigos import proximo_codigo_projecto
@@ -58,7 +83,7 @@ def listar(estado: str | None = None, mineral: str | None = None, q: str | None 
     if estado:
         consulta = consulta.where(Project.estado == estado)
     if mineral:
-        consulta = consulta.where(Project.mineral == mineral)
+        consulta = consulta.where(func.lower(Project.mineral) == mineral.strip().lower())
     if q:
         termo = f"%{q.strip()}%"
         consulta = consulta.where(or_(Project.nome.ilike(termo), Project.codigo.ilike(termo)))
@@ -81,7 +106,10 @@ def criar(dados: ProjectoCriar, ctx: Contexto = Depends(exige("projects", "creat
         raise HTTPException(409, "Já existe um projecto com este código")
     _validar_gestor(db, company_id, dados.gestor_id)
     validar_geojson(dados.geometria)
+    dados.mineral = _mineral(db, company_id, dados.mineral)
+    dados.sistema_coordenadas = _sistema(db, company_id, dados.sistema_coordenadas)
     projeto = Project(company_id=company_id, **dados.model_dump())
+    projeto.tipo_commodity = tipo_commodity(db, company_id, projeto.mineral)  # F4-00
     db.add(projeto)
     db.flush()
     auditar(db, ctx, "criar", "project", projeto.id, depois=serializar(projeto))
@@ -93,6 +121,15 @@ def criar(dados: ProjectoCriar, ctx: Contexto = Depends(exige("projects", "creat
 def obter(project_id: str, ctx: Contexto = Depends(exige("projects", "view")),
           db: Session = Depends(get_db)):
     return _obter(db, exigir_empresa(ctx), project_id)
+
+
+@router.get("/projects/{project_id}/indicadores", response_model=DashboardSaida,
+            summary="Indicadores do projecto (mesma consulta do Dashboard)")
+def indicadores_projecto(project_id: str, ctx: Contexto = Depends(exige("projects", "view")),
+                         db: Session = Depends(get_db)):
+    company_id = exigir_empresa(ctx)
+    _obter(db, company_id, project_id)
+    return indicadores(db, company_id, project_id)
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectoSaida, summary="Actualizar projecto")
@@ -109,10 +146,16 @@ def actualizar(project_id: str, dados: ProjectoActualizar,
         _validar_gestor(db, company_id, alteracoes["gestor_id"])
     if "geometria" in alteracoes:
         validar_geojson(alteracoes["geometria"])
+    if "sistema_coordenadas" in alteracoes:
+        alteracoes["sistema_coordenadas"] = _sistema(db, company_id, alteracoes["sistema_coordenadas"])
+    if "mineral" in alteracoes and (alteracoes["mineral"] or "") != (projeto.mineral or ""):
+        alteracoes["mineral"] = _mineral(db, company_id, alteracoes["mineral"])
     inicio = alteracoes.get("data_inicio", projeto.data_inicio)
     fim = alteracoes.get("data_fim", projeto.data_fim)
     if inicio and fim and fim < inicio:
         raise HTTPException(422, "data_fim não pode ser anterior a data_inicio")
+    if "mineral" in alteracoes:
+        alteracoes["tipo_commodity"] = tipo_commodity(db, company_id, alteracoes["mineral"])  # F4-00
     antes = serializar(projeto)
     for campo, valor in alteracoes.items():
         setattr(projeto, campo, valor)
@@ -187,7 +230,7 @@ def eliminar_area(project_id: str, area_id: str, ctx: Contexto = Depends(exige("
 
 # ---------------------------------------------------------------- litologias
 @router.get("/lithologies", response_model=list[LitologiaSaida], summary="Listar litologias")
-def listar_litologias(activo: bool | None = None, ctx: Contexto = Depends(exige("projects", "view")),
+def listar_litologias(activo: bool | None = None, ctx: Contexto = Depends(contexto_actual),
                       db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
     consulta = select(Lithology).where(Lithology.company_id == company_id)
@@ -197,7 +240,7 @@ def listar_litologias(activo: bool | None = None, ctx: Contexto = Depends(exige(
 
 
 @router.post("/lithologies", response_model=LitologiaSaida, status_code=201, summary="Criar litologia")
-def criar_litologia(dados: LitologiaCriar, ctx: Contexto = Depends(exige("projects", "create")),
+def criar_litologia(dados: LitologiaCriar, ctx: Contexto = Depends(exige("catalogs", "create")),
                     db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
     if db.scalar(select(Lithology).where(Lithology.company_id == company_id,
@@ -213,7 +256,7 @@ def criar_litologia(dados: LitologiaCriar, ctx: Contexto = Depends(exige("projec
 
 @router.patch("/lithologies/{lithology_id}", response_model=LitologiaSaida, summary="Actualizar litologia")
 def actualizar_litologia(lithology_id: str, dados: LitologiaActualizar,
-                         ctx: Contexto = Depends(exige("projects", "edit")),
+                         ctx: Contexto = Depends(exige("catalogs", "edit")),
                          db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
     litologia = db.get(Lithology, lithology_id)
@@ -233,12 +276,16 @@ def actualizar_litologia(lithology_id: str, dados: LitologiaActualizar,
 
 
 @router.delete("/lithologies/{lithology_id}", status_code=204, summary="Eliminar litologia")
-def eliminar_litologia(lithology_id: str, ctx: Contexto = Depends(exige("projects", "delete")),
+def eliminar_litologia(lithology_id: str, ctx: Contexto = Depends(exige("catalogs", "delete")),
                        db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
     litologia = db.get(Lithology, lithology_id)
     if litologia is None or litologia.company_id != company_id:
         raise HTTPException(404, "Litologia não encontrada")
+    usos = db.scalar(select(func.count()).select_from(DrillInterval).where(
+        DrillInterval.lithology_id == litologia.id)) or 0
+    if usos:
+        raise HTTPException(409, f"Litologia usada em {usos} intervalo(s): desactive-a em vez de a apagar")
     auditar(db, ctx, "eliminar", "lithology", litologia.id, antes=serializar(litologia))
     db.delete(litologia)
     db.commit()

@@ -1,6 +1,6 @@
 """Utilizadores da empresa, perfis e permissões."""
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -36,9 +36,13 @@ def _saida(db: Session, membro: CompanyUser) -> MembroSaida:
 
 
 def _perfil(db: Session, papel: Role) -> PerfilSaida:
+    # F1-12: a contagem de membros é feita no servidor, a partir das ligações empresa-utilizador
+    membros = db.scalar(select(func.count()).select_from(CompanyUser).where(
+        CompanyUser.role_id == papel.id, CompanyUser.company_id == papel.company_id,
+        CompanyUser.activo.is_(True))) or 0
     return PerfilSaida(
         id=papel.id, codigo=papel.codigo, nome=papel.nome, descricao=papel.descricao,
-        sistema=papel.sistema, permissoes=permissoes_do_papel(db, papel.id),
+        sistema=papel.sistema, permissoes=permissoes_do_papel(db, papel.id), membros=int(membros),
     )
 
 

@@ -11,7 +11,19 @@ T = TypeVar("T")
 EstadoProjecto = Literal["planeado", "activo", "suspenso", "encerrado"]
 EstadoFuro = Literal["planeado", "em_sondagem", "concluido", "abandonado"]
 TipoFuro = Literal["diamantado", "rc", "percussao", "rotativo", "outro"]
-TipoAmostra = Literal["testemunho", "rocha", "solo", "sedimento", "outro"]
+TipoAmostra = Literal["testemunho", "rocha", "solo", "sedimento", "aluviao", "volumetrica", "mini_bulk",
+                      "minerais_indicadores", "outro"]
+QaqcTipo = Literal["normal", "duplicado", "branco", "padrao"]
+DestinoAmostra = Literal["lavaria_geologica", "ct", "laboratorio_externo"]
+
+
+class Custodia(BaseModel):
+    """F4-07: cadeia de custódia — quem entregou, quem recebeu, data e selos."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    entregue_por: str | None = None
+    recebido_por: str | None = None
+    data: date | None = None
+    selos: str | None = None
 EstadoAmostra = Literal["registada", "enviada", "recebida", "analisada", "rejeitada"]
 EstadoResultado = Literal["preliminar", "validado", "rejeitado"]
 EstadoModelo = Literal["rascunho", "validado", "arquivado"]
@@ -173,6 +185,7 @@ class PerfilSaida(Saida):
     descricao: str | None
     sistema: bool
     permissoes: list[str] = Field(default_factory=list)
+    membros: int = 0
 
 
 # ---------------------------------------------------------------- projectos, áreas e litologias
@@ -187,6 +200,7 @@ class ProjectoCriar(Entrada):
     municipio: str | None = None
     area_km2: float | None = Field(None, ge=0)
     geometria: dict | None = Field(None, description="Geometria GeoJSON da área do projecto")
+    sistema_coordenadas: str | None = Field(None, max_length=40)
     estado: EstadoProjecto = "planeado"
     data_inicio: date | None = None
     data_fim: date | None = None
@@ -210,6 +224,7 @@ class ProjectoActualizar(Entrada):
     municipio: str | None = None
     area_km2: float | None = Field(None, ge=0)
     geometria: dict | None = None
+    sistema_coordenadas: str | None = Field(None, max_length=40)
     estado: EstadoProjecto | None = None
     data_inicio: date | None = None
     data_fim: date | None = None
@@ -229,6 +244,8 @@ class ProjectoSaida(Saida):
     municipio: str | None
     area_km2: float | None
     geometria: dict | None
+    sistema_coordenadas: str | None = None
+    tipo_commodity: str | None = None
     estado: str
     data_inicio: date | None
     data_fim: date | None
@@ -313,14 +330,17 @@ class FuroCriar(Entrada):
     sonda: str | None = None
     geologo_id: str | None = None
     notas: str | None = None
+    sistema_coordenadas: str | None = Field(None, max_length=40, description="Código do catálogo (F3-02)")
+    metodo_levantamento: str | None = Field(None, max_length=30, description="GPS, DGPS ou Estação total")
+    target_id: str | None = Field(None, description="Alvo / anomalia que o furo testa (F3-05)")
 
     @model_validator(mode="after")
     def _validar(self):
-        if self.profundidade_prevista is not None and self.profundidade_final is not None \
-                and self.profundidade_final > self.profundidade_prevista:
-            raise ValueError("profundidade_final não pode exceder a profundidade_prevista")
+        # F1-07: profundidade final acima da prevista é aviso (furo aprofundado), não erro
         if self.data_inicio and self.data_fim and self.data_fim < self.data_inicio:
             raise ValueError("data_fim não pode ser anterior a data_inicio")
+        if self.data_fim and self.data_fim > date.today():
+            raise ValueError("data_fim não pode ser uma data futura (marca a conclusão do furo)")
         return self
 
 
@@ -343,6 +363,9 @@ class FuroActualizar(Entrada):
     sonda: str | None = None
     geologo_id: str | None = None
     notas: str | None = None
+    sistema_coordenadas: str | None = Field(None, max_length=40)
+    metodo_levantamento: str | None = Field(None, max_length=30)
+    target_id: str | None = None
 
 
 class FuroSaida(Saida):
@@ -370,11 +393,16 @@ class FuroSaida(Saida):
     criado_em: datetime
     actualizado_em: datetime
     eliminado_em: datetime | None
+    sistema_coordenadas: str | None = None
+    metodo_levantamento: str | None = None
+    target_id: str | None = None
+    avisos: list[str] = Field(default_factory=list)
 
 
 class FuroDetalhe(FuroSaida):
     projecto_codigo: str | None = None
     projecto_nome: str | None = None
+    alvo_codigo: str | None = None
     num_surveys: int = 0
     num_intervalos: int = 0
     num_amostras: int = 0
@@ -467,6 +495,25 @@ class AmostraCriar(Entrada):
     data_recolha: date | None = None
     recolhido_por: str | None = None
     notas: str | None = None
+    target_id: str | None = Field(None, description="Alvo (amostras de superfície; nas de furo vem do furo)")
+    qaqc_tipo: QaqcTipo = "normal"
+    crm_id: str | None = None
+    amostra_original_id: str | None = None
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+    x: float | None = None
+    y: float | None = None
+    sistema_coordenadas: str | None = Field(None, max_length=40)
+    volume_m3: float | None = Field(None, ge=0)
+    massa_humida_kg: float | None = Field(None, ge=0)
+    massa_seca_kg: float | None = Field(None, ge=0)
+    fracao_mm: str | None = Field(None, max_length=40)
+    destino: DestinoAmostra | None = None
+    laboratory_id: str | None = None
+    lote: str | None = Field(None, max_length=80)
+    data_envio: date | None = None
+    data_recepcao: date | None = None
+    custodia: Custodia | None = None
 
     @model_validator(mode="after")
     def _intervalo(self):
@@ -487,6 +534,25 @@ class AmostraActualizar(Entrada):
     data_recolha: date | None = None
     recolhido_por: str | None = None
     notas: str | None = None
+    target_id: str | None = None
+    qaqc_tipo: QaqcTipo | None = None
+    crm_id: str | None = None
+    amostra_original_id: str | None = None
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+    x: float | None = None
+    y: float | None = None
+    sistema_coordenadas: str | None = Field(None, max_length=40)
+    volume_m3: float | None = Field(None, ge=0)
+    massa_humida_kg: float | None = Field(None, ge=0)
+    massa_seca_kg: float | None = Field(None, ge=0)
+    fracao_mm: str | None = Field(None, max_length=40)
+    destino: DestinoAmostra | None = None
+    laboratory_id: str | None = None
+    lote: str | None = Field(None, max_length=80)
+    data_envio: date | None = None
+    data_recepcao: date | None = None
+    custodia: Custodia | None = None
 
 
 class AmostraSaida(Saida):
@@ -504,6 +570,28 @@ class AmostraSaida(Saida):
     data_recolha: date | None
     recolhido_por: str | None
     notas: str | None
+    target_id: str | None = None
+    qaqc_tipo: str = "normal"
+    crm_id: str | None = None
+    amostra_original_id: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    x: float | None = None
+    y: float | None = None
+    sistema_coordenadas: str | None = None
+    volume_m3: float | None = None
+    massa_humida_kg: float | None = None
+    massa_seca_kg: float | None = None
+    densidade_aparente: float | None = None
+    humidade_pct: float | None = None
+    fracao_mm: str | None = None
+    destino: str | None = None
+    laboratory_id: str | None = None
+    lote: str | None = None
+    data_envio: date | None = None
+    data_recepcao: date | None = None
+    custodia: dict | None = None
+    avisos: list[str] = Field(default_factory=list)
     criado_em: datetime
     actualizado_em: datetime
     eliminado_em: datetime | None
@@ -550,12 +638,20 @@ class ResultadoCriar(Entrada):
     sample_id: str
     laboratory_id: str
     parametro: str = Field(min_length=1, max_length=40)
-    valor: float = Field(ge=0)
-    unidade: str = Field(default="ppm", min_length=1, max_length=20)
+    valor: float | None = Field(None, ge=0, description="Vazio com abaixo_ld = «<LD»")
+    # F2-16: vazio = unidade do catálogo de parâmetros
+    unidade: str | None = Field(default=None, min_length=1, max_length=20)
     metodo: str | None = None
     limite_deteccao: float | None = Field(None, ge=0)
+    abaixo_ld: bool = Field(False, description="F4-10: resultado abaixo do limite de detecção")
     data_resultado: date | None = None
     estado: EstadoResultado = "preliminar"
+
+    @model_validator(mode="after")
+    def _valor(self):
+        if self.valor is None and not self.abaixo_ld:
+            raise ValueError("Indique o valor (ou marque «abaixo do limite de detecção»)")
+        return self
 
 
 class ResultadoActualizar(Entrada):
@@ -564,6 +660,7 @@ class ResultadoActualizar(Entrada):
     unidade: str | None = Field(None, min_length=1, max_length=20)
     metodo: str | None = None
     limite_deteccao: float | None = Field(None, ge=0)
+    abaixo_ld: bool | None = None
     data_resultado: date | None = None
     estado: EstadoResultado | None = None
 
@@ -578,6 +675,7 @@ class ResultadoSaida(Saida):
     unidade: str
     metodo: str | None
     limite_deteccao: float | None
+    abaixo_ld: bool = False
     data_resultado: date | None
     estado: str
     validado_por: str | None
@@ -683,7 +781,8 @@ class EstimativaCriar(Entrada):
     nome: str = Field(min_length=2, max_length=160)
     metodo: MetodoEstimativa = "idw"
     commodity: str = Field(min_length=1, max_length=40)
-    teor_corte: float | None = Field(None, ge=0)
+    teor_corte: float | None = Field(None, ge=0, description="Só define o que entra na estimativa")
+    teor_medio: float | None = Field(None, ge=0, description="Usado no cálculo do metal contido")
     unidade_teor: str = Field(default="ppm", min_length=1, max_length=20)
     densidade: float | None = Field(None, gt=0)
     estado: EstadoEstimativa = "rascunho"
@@ -700,6 +799,7 @@ class EstimativaActualizar(Entrada):
     metodo: MetodoEstimativa | None = None
     commodity: str | None = Field(None, min_length=1, max_length=40)
     teor_corte: float | None = Field(None, ge=0)
+    teor_medio: float | None = Field(None, ge=0)
     unidade_teor: str | None = Field(None, min_length=1, max_length=20)
     densidade: float | None = Field(None, gt=0)
     estado: EstadoEstimativa | None = None
@@ -719,12 +819,15 @@ class EstimativaSaida(Saida):
     metodo: str
     commodity: str
     teor_corte: float | None
+    teor_medio: float | None = None
     unidade_teor: str
     densidade: float | None
     estado: str
     volume_m3: float | None
     tonelagem: float | None
     metal_contido: float | None
+    unidade_metal: str | None = None
+    avisos: list[str] = Field(default_factory=list)
     parametros: dict | None
     versao: int
     criado_por: str | None
@@ -746,21 +849,40 @@ class AuditoriaSaida(Saida):
     dados_depois: dict | None
     ip: str | None
     criado_em: datetime
+    user_nome: str | None = None
+    user_email: str | None = None
+    entidade_codigo: str | None = None
+
+
+class MetalCommodity(BaseModel):
+    commodity: str
+    unidade: str
+    valor: float
+    validado: float
 
 
 class DashboardSaida(BaseModel):
     projectos_activos: int
     area_explorada_km2: float
     sondagens: int
+    sondagens_concluidas: int = 0
     metros_perfurados: float
     amostras: int
+    amostras_analisadas: int = 0
+    por_estado_amostra: dict[str, int] = Field(default_factory=dict)
     resultados_laboratoriais: int
     resultados_validados: int
     modelos_geologicos: int
+    modelos_validados: int = 0
     estimativas: int
+    estimativas_validadas: int = 0
     tonelagem_total: float
+    tonelagem_validada: float = 0.0
     metal_contido_total: float
+    metal_por_commodity: list[MetalCommodity] = Field(default_factory=list)
     por_estado_sondagem: dict[str, int]
+    por_estado_alvo: dict[str, int] = Field(default_factory=dict)
+    funil_alvos: dict[str, int] = Field(default_factory=dict)
     por_mineral: list[dict]
 
 

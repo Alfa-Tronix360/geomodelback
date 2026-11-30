@@ -68,9 +68,13 @@ def test_isolamento_entre_empresas(cliente, bd, criar_projecto, admin_b, admin_a
 def test_permissoes_do_geologo(cliente, criar_projecto, geologo_a):
     projeto = criar_projecto()
 
+    # Fase 2: as litologias passaram para o menu Catálogos, que o geólogo pode gerir
     resposta = cliente.post(
         "/lithologies", json={"codigo": "XST", "nome": "Xisto"}, headers=geologo_a,
     )
+    assert resposta.status_code == 201, resposta.text
+
+    resposta = cliente.delete("/projects/" + projeto["id"], headers=geologo_a)
     assert resposta.status_code == 403
 
     resposta = cliente.post(

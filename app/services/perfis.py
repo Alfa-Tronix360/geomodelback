@@ -19,7 +19,13 @@ MODULOS = {
     "dashboard": "Dashboard",
     "audit": "Auditoria",
     "imports": "Importação de dados",
+    "catalogs": "Catálogos (dados mestre)",
+    "targets": "Alvos / corpos kimberlíticos",
+    "plant": "Lavaria (processamento de amostras)",
 }
+# módulos acrescentados depois de haver empresas: no arranque os perfis de sistema recebem as
+# permissões padrão destes módulos (sem mexer no que foi personalizado nos restantes)
+MODULOS_NOVOS = ("catalogs", "targets", "plant")
 ACCOES = ("view", "create", "edit", "delete", "validate", "import", "export")
 
 DESCRICOES_ACCao = {
@@ -45,7 +51,10 @@ PERFIS: dict[str, dict] = {
         | _p("laboratories", "view") | _p("assays", "view", "export")
         | _p("models", "view", "create", "edit", "delete")
         | _p("resources", "view", "export") | _p("dashboard", "view")
-        | _p("imports", "view", "import") | _p("users", "view"),
+        | _p("imports", "view", "import") | _p("users", "view")
+        | _p("catalogs", "view", "create", "edit")
+        | _p("targets", "view", "create", "edit", "delete", "export")
+        | _p("plant", "view", "create", "edit", "delete"),
     },
     "geologist": {
         "nome": "Geólogo",
@@ -54,33 +63,41 @@ PERFIS: dict[str, dict] = {
         | _p("samples", "view", "create", "edit", "delete")
         | _p("laboratories", "view") | _p("assays", "view")
         | _p("models", "view", "create", "edit", "delete", "validate")
-        | _p("resources", "view") | _p("dashboard", "view") | _p("imports", "view", "import"),
+        | _p("resources", "view") | _p("dashboard", "view") | _p("imports", "view", "import")
+        | _p("catalogs", "view", "create", "edit")
+        | _p("targets", "view", "create", "edit", "delete")
+        | _p("plant", "view", "create", "edit"),
     },
     "drill_technician": {
         "nome": "Técnico de sondagem",
         "permissoes": _p("projects", "view") | _p("drill_holes", "view", "create", "edit", "import")
-        | _p("samples", "view", "create") | _p("dashboard", "view") | _p("imports", "view", "import"),
+        | _p("samples", "view", "create") | _p("dashboard", "view") | _p("imports", "view", "import")
+        | _p("catalogs", "view") | _p("targets", "view") | _p("plant", "view"),
     },
     "lab_technician": {
         "nome": "Técnico de laboratório",
         "permissoes": _p("projects", "view") | _p("drill_holes", "view") | _p("samples", "view")
         | _p("laboratories", "view", "create", "edit")
         | _p("assays", "view", "create", "edit", "delete", "validate", "import", "export")
-        | _p("dashboard", "view") | _p("imports", "view", "import"),
+        | _p("dashboard", "view") | _p("imports", "view", "import")
+        | _p("catalogs", "view", "create", "edit") | _p("targets", "view")
+        | _p("plant", "view", "create", "edit"),
     },
     "mining_engineer": {
         "nome": "Engenheiro de minas",
         "permissoes": _p("projects", "view") | _p("drill_holes", "view") | _p("samples", "view")
         | _p("assays", "view") | _p("models", "view", "validate")
         | _p("resources", "view", "create", "edit", "delete", "validate", "export")
-        | _p("dashboard", "view") | _p("imports", "view", "import"),
+        | _p("dashboard", "view") | _p("imports", "view", "import") | _p("catalogs", "view")
+        | _p("targets", "view") | _p("plant", "view"),
     },
     "resource_analyst": {
         "nome": "Analista de recursos",
         "permissoes": _p("projects", "view") | _p("drill_holes", "view") | _p("samples", "view")
         | _p("assays", "view") | _p("models", "view")
         | _p("resources", "view", "create", "edit", "delete", "validate", "export")
-        | _p("dashboard", "view") | _p("imports", "view", "import"),
+        | _p("dashboard", "view") | _p("imports", "view", "import") | _p("catalogs", "view")
+        | _p("targets", "view") | _p("plant", "view"),
     },
     "auditor": {
         "nome": "Auditor",
@@ -88,13 +105,15 @@ PERFIS: dict[str, dict] = {
         | _p("projects", "view", "export") | _p("drill_holes", "view", "export")
         | _p("samples", "view", "export") | _p("laboratories", "view") | _p("assays", "view", "export")
         | _p("models", "view", "export") | _p("resources", "view", "export")
-        | _p("dashboard", "view") | _p("audit", "view", "export") | _p("imports", "view"),
+        | _p("dashboard", "view") | _p("audit", "view", "export") | _p("imports", "view")
+        | _p("catalogs", "view") | _p("targets", "view") | _p("plant", "view"),
     },
     "viewer": {
         "nome": "Utilizador de consulta",
         "permissoes": _p("projects", "view") | _p("drill_holes", "view") | _p("samples", "view")
         | _p("laboratories", "view") | _p("assays", "view") | _p("models", "view")
-        | _p("resources", "view") | _p("dashboard", "view"),
+        | _p("resources", "view") | _p("dashboard", "view") | _p("catalogs", "view")
+        | _p("targets", "view") | _p("plant", "view"),
     },
 }
 
@@ -134,6 +153,27 @@ def criar_perfis_empresa(db: Session, company_id: str) -> list[Role]:
         perfis.append(role)
     db.flush()
     return perfis
+
+
+def sincronizar_modulos_novos(db: Session) -> None:
+    """Dá aos perfis de sistema existentes as permissões padrão dos módulos novos (ex.: Catálogos),
+    apenas se o perfil ainda não tiver nenhuma permissão nesse módulo."""
+    permissoes = semear_permissoes(db)
+    for role in db.scalars(select(Role).where(Role.sistema.is_(True))):
+        definicao = PERFIS.get(role.codigo)
+        if definicao is None:
+            continue
+        actuais = {(m, a) for m, a in db.execute(
+            select(Permission.modulo, Permission.accao)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == role.id))}
+        for modulo in MODULOS_NOVOS:
+            if any(m == modulo for m, _ in actuais):
+                continue
+            for accao in ACCOES:
+                if "*" in definicao["permissoes"] or f"{modulo}:{accao}" in definicao["permissoes"]:
+                    db.add(RolePermission(role_id=role.id, permission_id=permissoes[(modulo, accao)].id))
+    db.flush()
 
 
 def permissoes_do_papel(db: Session, role_id: str) -> list[str]:

@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 from app.common import paginar
 from app.database import get_db
 from app.deps import Contexto, exige, exigir_empresa
-from app.models import DrillHole, DrillInterval, Project, Sample, agora
+from app.models import DrillHole, DrillInterval, Project, Sample, Target, agora
 from app.schemas import AmostraActualizar, AmostraCriar, AmostraSaida, Pagina
 from app.services.auditoria import auditar, serializar
+from app.services.amostras import validar as validar_amostra
 
 router = APIRouter(prefix="/samples", tags=["Amostras"])
 
@@ -73,8 +74,35 @@ def _validar_relacoes(
     return drill_hole_id, furo
 
 
+def _regras(db: Session, company_id: str, valores: dict, furo: DrillHole | None,
+            amostra_id: str | None = None) -> None:
+    """Fase 4: tipos de diamantes, QA/QC, coordenadas de superfície, massas, envio e custódia."""
+    projeto = db.get(Project, valores["project_id"])
+    try:
+        validar_amostra(db, company_id, valores, projeto, furo, amostra_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+def _alvo(db: Session, company_id: str, project_id: str, target_id: str | None,
+          furo: DrillHole | None) -> str | None:
+    """F3-04: amostra de furo herda o alvo do furo; amostra de superfície escolhe o alvo do projecto."""
+    if furo is not None and furo.target_id:
+        if target_id and target_id != furo.target_id:
+            raise HTTPException(422, "A amostra é de um furo: o alvo é o do furo")
+        return furo.target_id
+    if not target_id:
+        return None
+    alvo = db.get(Target, target_id)
+    if alvo is None or alvo.company_id != company_id or alvo.eliminado_em is not None:
+        raise HTTPException(422, "O alvo indicado não existe na empresa")
+    if alvo.project_id != project_id:
+        raise HTTPException(422, "O alvo não pertence ao projecto da amostra")
+    return alvo.id
+
+
 @router.get("", response_model=Pagina[AmostraSaida], summary="Listar amostras")
-def listar(project_id: str | None = None, drill_hole_id: str | None = None,
+def listar(project_id: str | None = None, drill_hole_id: str | None = None, target_id: str | None = None,
            estado: str | None = None, tipo: str | None = None, q: str | None = None,
            incluir_eliminados: bool = False, skip: int = 0, limit: int = 50,
            ctx: Contexto = Depends(exige("samples", "view")), db: Session = Depends(get_db)):
@@ -86,6 +114,8 @@ def listar(project_id: str | None = None, drill_hole_id: str | None = None,
         consulta = consulta.where(Sample.project_id == project_id)
     if drill_hole_id:
         consulta = consulta.where(Sample.drill_hole_id == drill_hole_id)
+    if target_id:
+        consulta = consulta.where(Sample.target_id == target_id)
     if estado:
         consulta = consulta.where(Sample.estado == estado)
     if tipo:
@@ -101,12 +131,14 @@ def listar(project_id: str | None = None, drill_hole_id: str | None = None,
 def criar(dados: AmostraCriar, ctx: Contexto = Depends(exige("samples", "create")),
           db: Session = Depends(get_db)):
     company_id = exigir_empresa(ctx)
-    hole_id, _ = _validar_relacoes(db, company_id, dados.project_id, dados.drill_hole_id,
-                                   dados.drill_interval_id, dados.de, dados.ate)
+    hole_id, furo = _validar_relacoes(db, company_id, dados.project_id, dados.drill_hole_id,
+                                      dados.drill_interval_id, dados.de, dados.ate)
     if db.scalar(select(Sample).where(Sample.company_id == company_id, Sample.codigo == dados.codigo)):
         raise HTTPException(409, "Já existe uma amostra com este código na empresa")
-    valores = dados.model_dump()
+    valores = dados.model_dump(mode="json") | dados.model_dump(exclude={"custodia"})
     valores["drill_hole_id"] = hole_id
+    valores["target_id"] = _alvo(db, company_id, dados.project_id, dados.target_id, furo)
+    _regras(db, company_id, valores, furo)
     amostra = Sample(company_id=company_id, **valores)
     db.add(amostra)
     db.flush()
@@ -136,8 +168,25 @@ def actualizar(sample_id: str, dados: AmostraActualizar,
     interval_id = alteracoes.get("drill_interval_id", amostra.drill_interval_id)
     de = alteracoes.get("de", amostra.de)
     ate = alteracoes.get("ate", amostra.ate)
-    hole_id, _ = _validar_relacoes(db, company_id, project_id, hole_id, interval_id, de, ate)
+    hole_id, furo = _validar_relacoes(db, company_id, project_id, hole_id, interval_id, de, ate)
     alteracoes["drill_hole_id"] = hole_id
+    if "target_id" in alteracoes or "drill_hole_id" in dados.model_fields_set or furo is not None:
+        alteracoes["target_id"] = _alvo(db, company_id, project_id,
+                                        alteracoes.get("target_id", amostra.target_id), furo)
+    if "custodia" in alteracoes:
+        alteracoes["custodia"] = dados.model_dump(mode="json", include={"custodia"})["custodia"]
+    # Fase 4: as regras vêem a amostra completa (valores actuais + alterações)
+    combinado = {c.name: getattr(amostra, c.name) for c in Sample.__table__.columns} | alteracoes
+    mudou_ll = {"latitude", "longitude"} & alteracoes.keys()
+    mudou_xy = {"x", "y"} & alteracoes.keys()
+    if mudou_ll and not mudou_xy:
+        combinado["x"] = combinado["y"] = None
+    elif mudou_xy and not mudou_ll:
+        combinado["latitude"] = combinado["longitude"] = None
+    _regras(db, company_id, combinado, furo, amostra.id)
+    for campo in ("latitude", "longitude", "x", "y", "sistema_coordenadas", "crm_id", "amostra_original_id"):
+        if combinado.get(campo) != getattr(amostra, campo):
+            alteracoes[campo] = combinado.get(campo)
     antes = serializar(amostra)
     for campo, valor in alteracoes.items():
         setattr(amostra, campo, valor)

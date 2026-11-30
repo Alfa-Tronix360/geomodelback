@@ -37,7 +37,7 @@ def test_dashboard_e_auditoria(cliente, criar_projecto, criar_furo, criar_labora
         "/resources",
         json={
             "project_id": projeto["id"], "nome": "Estimativa Dashboard", "commodity": "Cu",
-            "volume_m3": 1000, "densidade": 2.5, "teor_corte": 1.5, "unidade_teor": "%",
+            "volume_m3": 1000, "densidade": 2.5, "teor_corte": 0.5, "teor_medio": 1.5, "unidade_teor": "%",
             "estado": "validado",
         },
         headers=admin_a,

@@ -9,10 +9,11 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.database import Base, engine
 from app.services.arranque import preparar_base_de_dados
+from app.services.auditoria import ip_do_pedido, ip_pedido
 from app.services import estados  # noqa: F401  (estados automáticos de furos e projectos)
 from app.routers import (
-    assays, audit, auth, cena3d, companies, dashboard, drill_holes, importacao, laboratories,
-    models3d, notificacoes, projects, resources, samples, users,
+    assays, audit, auth, catalogs, cena3d, companies, diamantes, lavaria, dashboard, drill_holes, importacao, laboratories,
+    models3d, notificacoes, projects, resources, samples, targets, users,
 )
 
 settings = get_settings()
@@ -47,10 +48,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def registar_ip(request: Request, call_next):
+    """F1-11: guarda o IP do pedido para o registo de auditoria."""
+    token = ip_pedido.set(ip_do_pedido(request))
+    try:
+        return await call_next(request)
+    finally:
+        ip_pedido.reset(token)
+
+
 for router in (
     auth.router, companies.router, users.router, projects.router, drill_holes.router,
     samples.router, laboratories.router, assays.router, models3d.router, resources.router,
     dashboard.router, audit.router, importacao.router, cena3d.router, notificacoes.router,
+    catalogs.router, targets.router, lavaria.router, diamantes.router,
 ):
     app.include_router(router)
 
