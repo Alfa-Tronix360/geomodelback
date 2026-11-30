@@ -81,7 +81,7 @@ def test_f3_01_kml_e_geojson(cliente, admin_a, catalogos):
 # ---------------------------------------------------------------- F3-02
 def test_f3_02_sistema_de_coordenadas_e_levantamento_do_colar(cliente, criar_projecto, admin_a, catalogos):
     projeto = criar_projecto()
-    base = {"project_id": projeto["id"], "z": 900}
+    base = {"project_id": projeto["id"], "z": 900, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100}
     # X/Y sem sistema: recusado
     resposta = cliente.post("/drill-holes", headers=admin_a, json={**base, "codigo": "F1", "x": X0, "y": Y0})
     assert resposta.status_code == 422 and "sistema de coordenadas" in resposta.text
@@ -103,7 +103,7 @@ def test_f3_02_sistema_de_coordenadas_e_levantamento_do_colar(cliente, criar_pro
         "sistema_coordenadas": "UTM34S"})
     assert resposta.status_code == 422 and "não coincidem" in resposta.text
     # método inválido
-    resposta = cliente.post("/drill-holes", headers=admin_a, json={**base, "codigo": "F4", "metodo_levantamento": "GPS de mão"})
+    resposta = cliente.post("/drill-holes", headers=admin_a, json={**base, "codigo": "F4", "latitude": -8.5, "longitude": 13.2, "metodo_levantamento": "GPS de mão"})
     assert resposta.status_code == 422
 
 
@@ -140,7 +140,8 @@ def test_f3_04_05_furo_e_amostras_ligados_ao_alvo(cliente, criar_projecto, criar
 
     # alvo de outro projecto: recusado
     resposta = cliente.post("/drill-holes", headers=admin_a, json={
-        "project_id": projeto["id"], "codigo": "FX", "target_id": alvo_outro["id"]})
+        "project_id": projeto["id"], "codigo": "FX", "target_id": alvo_outro["id"], "x": X0, "y": Y0,
+        "sistema_coordenadas": "UTM34S", "z": 900, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100})
     assert resposta.status_code == 422
 
     furo = criar_furo(projeto["id"], sistema_coordenadas="UTM34S", x=X0, y=Y0, target_id=alvo["id"])

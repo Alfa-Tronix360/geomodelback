@@ -4,7 +4,15 @@
 def test_cena3d_do_projecto(cliente, criar_projecto, criar_furo, admin_a, admin_b):
     projecto = criar_projecto()
     furo = criar_furo(projecto["id"])
-    criar_furo(projecto["id"], codigo="F-SEM", x=None, y=None, z=None)
+    # furos sem coordenadas já não se criam pela API, mas podem existir dados antigos assim
+    sem = criar_furo(projecto["id"], codigo="F-SEM")
+    from app.database import SessionLocal
+    from app.models import DrillHole
+    db = SessionLocal()
+    antigo = db.get(DrillHole, sem["id"])
+    antigo.x = antigo.y = antigo.z = antigo.latitude = antigo.longitude = None
+    db.commit()
+    db.close()
     base = f"/drill-holes/{furo['id']}"
     assert cliente.post(f"{base}/surveys", json={"profundidade": 50, "azimute": 90, "inclinacao": -60},
                         headers=admin_a).status_code == 201

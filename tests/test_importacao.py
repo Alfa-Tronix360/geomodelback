@@ -13,9 +13,9 @@ def _csv(conteudo: str) -> bytes:
 def test_importacao_csv_preview_e_confirmacao(cliente, criar_projecto, admin_a):
     projeto = criar_projecto()
     conteudo = _csv(
-        "projecto;codigo;profundidade_final;x;y;z\n"
-        "PRJ-001;F-IMP-1;100;10;20;30\n"
-        "PRJ-001;F-IMP-2;120;15;25;35\n"
+        "projecto;codigo;profundidade_final;x;y;z;azimute;inclinacao;profundidade_prevista\n"
+        "PRJ-001;F-IMP-1;100;10;20;30;0;-90;100\n"
+        "PRJ-001;F-IMP-2;120;15;25;35;0;-90;120\n"
     )
     ficheiro = {"ficheiro": ("sondagens.csv", conteudo, "text/csv")}
 
@@ -46,9 +46,9 @@ def test_importacao_csv_preview_e_confirmacao(cliente, criar_projecto, admin_a):
 def test_importacao_invalida_nao_grava_nada(cliente, criar_projecto, admin_a):
     projeto = criar_projecto()
     conteudo = _csv(
-        "projecto;codigo;profundidade_final\n"
-        "PRJ-001;F-BOM;100\n"
-        "PRJ-001;F-MAU;abc\n"
+        "projecto;codigo;profundidade_final;x;y;z;azimute;inclinacao;profundidade_prevista\n"
+        "PRJ-001;F-BOM;100;10;20;30;0;-90;100\n"
+        "PRJ-001;F-MAU;abc;10;20;30;0;-90;100\n"
     )
     ficheiro = {"ficheiro": ("sondagens.csv", conteudo, "text/csv")}
 

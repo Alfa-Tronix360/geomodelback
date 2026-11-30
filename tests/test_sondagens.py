@@ -88,3 +88,25 @@ def test_furo_com_coordenadas_geograficas_invalidas(cliente, criar_projecto, adm
         headers=admin_a,
     )
     assert resposta.status_code == 422
+
+
+def test_furo_exige_dados_minimos(cliente, criar_projecto, admin_a):
+    """Um furo não se cria só com o projecto: faltam posição, cota, orientação e profundidade prevista."""
+    projeto = criar_projecto()
+    resposta = cliente.post("/drill-holes", json={"project_id": projeto["id"]}, headers=admin_a)
+    assert resposta.status_code == 422
+    mensagem = resposta.json()["detail"][0]["mensagem"]
+    assert mensagem.startswith("Faltam dados obrigatórios do furo")
+    for campo in ("coordenadas do colar", "cota Z", "azimute", "inclinação", "profundidade prevista"):
+        assert campo in mensagem
+    assert cliente.get(f"/drill-holes?project_id={projeto['id']}", headers=admin_a).json()["total"] == 0
+
+
+def test_codigo_repetido_nao_duplica_furo(cliente, criar_projecto, criar_furo, admin_a):
+    """O formulário envia o código sugerido: um segundo envio igual é recusado em vez de criar outro furo."""
+    projeto = criar_projecto()
+    criar_furo(projeto["id"], "FUR-001")
+    dados = {"project_id": projeto["id"], "codigo": "FUR-001", "x": 0, "y": 0, "z": 100, "azimute": 0,
+             "inclinacao": -90, "profundidade_prevista": 100}
+    assert cliente.post("/drill-holes", json=dados, headers=admin_a).status_code == 409
+    assert cliente.get(f"/drill-holes?project_id={projeto['id']}", headers=admin_a).json()["total"] == 1

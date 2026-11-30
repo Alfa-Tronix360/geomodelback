@@ -74,7 +74,8 @@ async def validacao_personalizada(_request: Request, exc: RequestValidationError
     erros = []
     for erro in exc.errors():
         campo = ".".join(str(parte) for parte in erro.get("loc", ()) if parte != "body")
-        erros.append({"campo": campo or "corpo", "mensagem": erro.get("msg", "valor inválido")})
+        mensagem = erro.get("msg", "valor inválido").removeprefix("Value error, ")
+        erros.append({"campo": campo or "corpo", "mensagem": mensagem})
     return JSONResponse(status_code=422, content={"detail": erros})
 
 

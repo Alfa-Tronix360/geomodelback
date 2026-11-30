@@ -30,7 +30,7 @@ def test_codigo_de_furo_e_coordenadas_automaticas(cliente, admin_a):
     assert resposta.json() == {"codigo": "FUR-001"}
 
     furo = cliente.post("/drill-holes", json={
-        "project_id": pid, "latitude": -8.8383, "longitude": 13.2344, "z": 50,
+        "project_id": pid, "latitude": -8.8383, "longitude": 13.2344, "z": 50, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100,
     }, headers=admin_a)
     assert furo.status_code == 201, furo.text
     furo = furo.json()
@@ -39,7 +39,7 @@ def test_codigo_de_furo_e_coordenadas_automaticas(cliente, admin_a):
 
     # X/Y escritos à mão são respeitados
     manual = cliente.post("/drill-holes", json={
-        "project_id": pid, "latitude": -8.8, "longitude": 13.2, "x": 1.0, "y": 2.0,
+        "project_id": pid, "latitude": -8.8, "longitude": 13.2, "x": 1.0, "y": 2.0, "z": 50, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100,
     }, headers=admin_a).json()
     assert manual["codigo"] == "FUR-002" and (manual["x"], manual["y"]) == (1.0, 2.0)
 

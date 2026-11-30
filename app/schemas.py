@@ -396,6 +396,17 @@ class FuroCriar(Entrada):
 
     @model_validator(mode="after")
     def _validar(self):
+        # dados mínimos de um furo: posição do colar, cota, orientação e profundidade prevista
+        falta = []
+        if not ((self.x is not None and self.y is not None)
+                or (self.latitude is not None and self.longitude is not None)):
+            falta.append("coordenadas do colar (X/Y ou latitude/longitude)")
+        for campo, rotulo in (("z", "cota Z"), ("azimute", "azimute"), ("inclinacao", "inclinação"),
+                              ("profundidade_prevista", "profundidade prevista")):
+            if getattr(self, campo) is None:
+                falta.append(rotulo)
+        if falta:
+            raise ValueError("Faltam dados obrigatórios do furo: " + ", ".join(falta))
         # F1-07: profundidade final acima da prevista é aviso (furo aprofundado), não erro
         if self.data_inicio and self.data_fim and self.data_fim < self.data_inicio:
             raise ValueError("data_fim não pode ser anterior a data_inicio")

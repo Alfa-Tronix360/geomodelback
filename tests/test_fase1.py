@@ -124,7 +124,7 @@ def test_f1_06_sem_estados_contraditorios_com_datas(cliente, criar_projecto, cri
     assert cliente.get(f"/projects/{projeto['id']}", headers=admin_a).json()["estado"] == "planeado"
 
     # furo concluído com data de fim futura é recusado
-    resposta = cliente.post("/drill-holes", json={"project_id": projeto["id"], "codigo": "F-FUT",
+    resposta = cliente.post("/drill-holes", json={"project_id": projeto["id"], "codigo": "F-FUT", "x": 0, "y": 0, "z": 100, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100,
                                                   "data_inicio": "2026-01-01", "data_fim": futuro},
                             headers=admin_a)
     assert resposta.status_code == 422

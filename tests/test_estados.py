@@ -10,7 +10,7 @@ def test_estados_automaticos_do_furo_e_do_projecto(cliente, admin_a):
     pid = cliente.post("/projects", json={"nome": "Projecto Auto", "estado": "activo"}, headers=admin_a).json()["id"]
     assert _estado_projecto(cliente, pid, admin_a) == "planeado"  # sem dados: o estado enviado é ignorado
 
-    furo = cliente.post("/drill-holes", json={"project_id": pid, "x": 0, "y": 0, "z": 100,
+    furo = cliente.post("/drill-holes", json={"project_id": pid, "x": 0, "y": 0, "z": 100, "azimute": 0, "inclinacao": -90,
                                               "profundidade_prevista": 200, "estado": "concluido"},
                         headers=admin_a).json()
     assert furo["estado"] == "planeado"

@@ -78,7 +78,7 @@ def test_permissoes_do_geologo(cliente, criar_projecto, geologo_a):
     assert resposta.status_code == 403
 
     resposta = cliente.post(
-        "/drill-holes", json={"project_id": projeto["id"], "codigo": "F-GEO"}, headers=geologo_a,
+        "/drill-holes", json={"project_id": projeto["id"], "codigo": "F-GEO", "x": 0, "y": 0, "z": 100, "azimute": 0, "inclinacao": -90, "profundidade_prevista": 100}, headers=geologo_a,
     )
     assert resposta.status_code == 201, resposta.text
 

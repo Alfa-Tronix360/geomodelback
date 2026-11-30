@@ -950,7 +950,7 @@ def _mensagem(exc: Exception) -> str:
         partes = []
         for erro in exc.errors():
             campo = ".".join(str(parte) for parte in erro.get("loc", ()) if parte != "body")
-            partes.append(f"{campo}: {erro.get('msg', 'valor inválido')}")
+            partes.append(f"{campo}: {erro.get('msg', 'valor inválido').removeprefix('Value error, ')}")
         return "; ".join(partes)
     return str(exc)
 
